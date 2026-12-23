@@ -2,16 +2,6 @@
 
 A portfolio- and interview-grade, single-user AI software engineering platform that analyzes **MERN + Python/FastAPI + PostgreSQL + MySQL** GitHub repositories, detects bugs and security issues, runs **static + concolic (`<= 10` AST branches) + dynamic** tests inside isolated local Docker containers, and prepares Pull Requests behind **human-in-the-loop (HITL)** approval.
 
-## Documentation Map
-
-| Document | Purpose |
-|---|---|
-| [prd.md](./prd.md) | Product requirements, goals, non-goals, workflows, FRs & NFRs |
-| [architecture.md](./architecture.md) | HLD/LLD, monorepo structure, Mermaid diagrams, security & edge-case matrix |
-| [design.md](./design.md) | Frontend components, REST/WS contracts, Neon SQL schema, LangGraph state |
-| [decisions.md](./decisions.md) | Accepted Architecture Decision Records (`ADR-001` – `ADR-006`) |
-| [phases.md](./phases.md) | Beginner-friendly, step-by-step implementation plan (Phases 1–14) |
-| [memory.md](./memory.md) | Concise project continuity & current status |
 
 ## Tech Stack
 
