@@ -1,0 +1,105 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import toast from "react-hot-toast";
+import { getWsBaseUrl } from "../api/httpClient";
+import { useAuth } from "./AuthContext";
+
+const RunnerStatusContext = createContext(null);
+
+export function RunnerStatusProvider({ children }) {
+  const { isAuthenticated } = useAuth();
+  const [runnerStatus, setRunnerStatus] = useState("offline");
+  const [wsConnected, setWsConnected] = useState(false);
+  const [lastHeartbeatAt, setLastHeartbeatAt] = useState(null);
+  const listenersRef = useRef(new Set());
+  const prevStatusRef = useRef(null);
+
+  const subscribe = useCallback((fn) => {
+    listenersRef.current.add(fn);
+    return () => listenersRef.current.delete(fn);
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      prevStatusRef.current = null;
+      return undefined;
+    }
+
+    let ws = null;
+    let timer = null;
+    let attempt = 0;
+    let cancelled = false;
+
+    function connect() {
+      if (cancelled) return;
+      const url = `${getWsBaseUrl()}/ws/ui`;
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        attempt = 0;
+        setWsConnected(true);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === "runner.status") {
+            const nextStatus = msg.status || "offline";
+            if (prevStatusRef.current !== null && prevStatusRef.current !== nextStatus) {
+              if (nextStatus === "online") {
+                toast.success("Local Docker runner is online", { id: "runner-status" });
+              } else if (nextStatus === "docker_unhealthy") {
+                toast.error("Local Docker runner reported unhealthy Docker daemon", { id: "runner-status" });
+              } else {
+                toast.error("Local Docker runner went offline", { id: "runner-status" });
+              }
+            }
+            prevStatusRef.current = nextStatus;
+            setRunnerStatus(nextStatus);
+            setLastHeartbeatAt(msg.last_heartbeat_at || null);
+          }
+          listenersRef.current.forEach((fn) => fn(msg));
+        } catch {
+          // Ignore malformed frame safely
+        }
+      };
+
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (cancelled) return;
+        const delay = Math.min(30000, 2000 * 2 ** attempt) + Math.floor(Math.random() * 500);
+        attempt += 1;
+        timer = window.setTimeout(connect, delay);
+      };
+
+      ws.onerror = () => {
+        ws.close();
+      };
+    }
+
+    connect();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+      if (ws) ws.close();
+    };
+  }, [isAuthenticated]);
+
+  return (
+    <RunnerStatusContext.Provider
+      value={{
+        runnerStatus: isAuthenticated ? runnerStatus : "offline",
+        wsConnected: isAuthenticated && wsConnected,
+        lastHeartbeatAt,
+        subscribe,
+      }}
+    >
+      {children}
+    </RunnerStatusContext.Provider>
+  );
+}
+
+export function useRunnerStatus() {
+  const ctx = useContext(RunnerStatusContext);
+  if (!ctx) throw new Error("useRunnerStatus must be used inside <RunnerStatusProvider>");
+  return ctx;
+}

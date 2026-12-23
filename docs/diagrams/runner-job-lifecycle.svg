@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1242 658" width="1242" height="658">
+
+  <defs>
+    <style>
+      .title { font: 700 22px 'Segoe UI', Inter, Arial, sans-serif; fill: #F8FAFC; }
+      .subtitle { font: 400 12.5px 'Segoe UI', Inter, Arial, sans-serif; fill: #94A3B8; }
+      .badge-txt { font: 600 11px 'Segoe UI', Inter, Arial, sans-serif; fill: #FCD34D; }
+      .zone-title { font: 700 12px 'Segoe UI', Inter, Arial, sans-serif; fill: #CBD5E1; letter-spacing: 0.4px; }
+      .box-title { font: 700 13px 'Segoe UI', Inter, Arial, sans-serif; fill: #F8FAFC; }
+      .box-sub { font: 400 11px 'Segoe UI', Inter, Arial, sans-serif; fill: #CBD5E1; }
+      .box-mono { font: 400 10.5px 'Consolas', 'JetBrains Mono', monospace; fill: #94A3B8; }
+      .edge-lbl { font: 600 10.5px 'Segoe UI', Inter, Arial, sans-serif; fill: #E2E8F0; }
+      .legend-txt { font: 400 11px 'Segoe UI', Inter, Arial, sans-serif; fill: #CBD5E1; }
+    </style>
+    <marker id="arr-sync" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arr-async" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+    <marker id="arr-db" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#A78BFA"/>
+    </marker>
+    <marker id="arr-ext" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FBBF24"/>
+    </marker>
+    <marker id="arr-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F87171"/>
+    </marker>
+    <marker id="arr-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8"/>
+    </marker>
+  </defs>
+
+  <rect width="1242" height="658" fill="#0B1120"/>
+  <!-- Header -->
+  <text x="36" y="42" class="title">DevPilot AI — Runner Job Queue &amp; Docker Lifecycle</text>
+  <text x="36" y="64" class="subtitle">Hybrid Neon PostgreSQL queue + outbound authenticated WSS + isolated Docker Desktop execution</text>
+  <rect x="852" y="24" width="354" height="28" rx="14" fill="#422006" stroke="#D97706" stroke-width="1.2"/>
+  <text x="1029" y="42" text-anchor="middle" class="badge-txt">PLANNED ARCHITECTURE • IMPLEMENTATION NOT STARTED</text>
+  <line x1="36" y1="80" x2="1206" y2="80" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="36" y="102" width="1170" height="530" rx="12" fill="#0F172A" stroke="#34D399" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <text x="50" y="124" class="zone-title">HYBRID NEON-BACKED JOB QUEUE &amp; OUTBOUND WEBSOCKET LIFECYCLE (ADR-002)</text>
+  <rect x="56" y="148" width="200" height="96" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="56" y="148" width="5" height="96" rx="2.5" fill="#818CF8"/>
+  <text x="70" y="170" class="box-title">1. Persist Job</text>
+  <text x="70" y="188" class="box-sub">LangGraph creates typed</text>
+  <text x="70" y="204" class="box-sub">execution_jobs row</text>
+  <text x="70" y="220" class="box-sub">status='pending'</text>
+  <text x="70" y="236" class="box-sub">unique idempotency_key</text>
+  <line x1="256" y1="196.0" x2="291" y2="196.0" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arr-sync)"/>
+  <rect x="291" y="148" width="200" height="96" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="291" y="148" width="5" height="96" rx="2.5" fill="#34D399"/>
+  <text x="305" y="170" class="box-title">2. Wakeup Ping</text>
+  <text x="305" y="188" class="box-sub">Backend sends</text>
+  <text x="305" y="204" class="box-sub">WSS job.available</text>
+  <text x="305" y="220" class="box-sub">to online runner</text>
+  <text x="305" y="236" class="box-sub">(non-blocking hint)</text>
+  <line x1="491" y1="196.0" x2="526" y2="196.0" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arr-sync)"/>
+  <rect x="526" y="148" width="210" height="96" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="526" y="148" width="5" height="96" rx="2.5" fill="#A78BFA"/>
+  <text x="540" y="170" class="box-title">3. Atomic Claim</text>
+  <text x="540" y="188" class="box-sub">POST /runner/jobs/claim</text>
+  <text x="540" y="204" class="box-sub">FOR UPDATE SKIP LOCKED</text>
+  <text x="540" y="220" class="box-sub">Sets lease_expires_at</text>
+  <text x="540" y="236" class="box-sub">= NOW() + 60s</text>
+  <line x1="736" y1="196.0" x2="771" y2="196.0" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arr-sync)"/>
+  <rect x="771" y="148" width="200" height="96" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="771" y="148" width="5" height="96" rx="2.5" fill="#FBBF24"/>
+  <text x="785" y="170" class="box-title">4. Pre-Flight</text>
+  <text x="785" y="188" class="box-sub">realpath workspace check</text>
+  <text x="785" y="204" class="box-sub">If python_concolic:</text>
+  <text x="785" y="220" class="box-sub">AST branch counter</text>
+  <text x="785" y="236" class="box-sub">(&lt;=10 run | &gt;10 skip)</text>
+  <line x1="971" y1="196.0" x2="1006" y2="196.0" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arr-sync)"/>
+  <rect x="1006" y="148" width="180" height="96" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="1006" y="148" width="5" height="96" rx="2.5" fill="#F87171"/>
+  <text x="1020" y="170" class="box-title">5. Docker Run</text>
+  <text x="1020" y="188" class="box-sub">Allowlisted exec array</text>
+  <text x="1020" y="204" class="box-sub">--network none, RO,</text>
+  <text x="1020" y="220" class="box-sub">non-root 1000:1000</text>
+  <text x="1020" y="236" class="box-sub">120s hard timeout</text>
+  <rect x="56" y="308" width="260" height="108" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="56" y="308" width="5" height="108" rx="2.5" fill="#34D399"/>
+  <text x="70" y="330" class="box-title">Heartbeat Loop (Every 15s)</text>
+  <text x="70" y="348" class="box-sub">Runner -&gt; WSS runner.heartbeat</text>
+  <text x="70" y="364" class="box-sub">{active_job_ids, docker_healthy}</text>
+  <text x="70" y="380" class="box-sub">Renews Neon 60s lease</text>
+  <text x="70" y="396" class="box-sub">45s silence -&gt; UI 'Runner Offline'</text>
+  <rect x="351" y="308" width="260" height="108" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="351" y="308" width="5" height="108" rx="2.5" fill="#38BDF8"/>
+  <text x="365" y="330" class="box-title">Live Log Streaming</text>
+  <text x="365" y="348" class="box-sub">stdout / stderr chunks</text>
+  <text x="365" y="364" class="box-sub">Runner -&gt; WSS job.log</text>
+  <text x="365" y="380" class="box-sub">Backend relays to UI /ws/ui</text>
+  <text x="365" y="396" class="box-sub">Kept out of LangGraph state!</text>
+  <rect x="646" y="308" width="260" height="108" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="646" y="308" width="5" height="108" rx="2.5" fill="#A78BFA"/>
+  <text x="660" y="330" class="box-title">Idempotent Result Write</text>
+  <text x="660" y="348" class="box-sub">Runner -&gt; job.result</text>
+  <text x="660" y="364" class="box-sub">Guarded by idempotency_key</text>
+  <text x="660" y="380" class="box-sub">&amp; terminal-state DB check</text>
+  <text x="660" y="396" class="box-sub">Always cleans temp dir (finally)</text>
+  <rect x="941" y="308" width="245" height="108" rx="8" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
+  <rect x="941" y="308" width="5" height="108" rx="2.5" fill="#FBBF24"/>
+  <text x="955" y="330" class="box-title">Reconnect &amp; Cancel</text>
+  <text x="955" y="348" class="box-sub">Backoff: 2s -&gt; 30s + jitter</text>
+  <text x="955" y="364" class="box-sub">Sends runner.sync on rejoin</text>
+  <text x="955" y="380" class="box-sub">job.cancel stops container</text>
+  <text x="955" y="396" class="box-sub">max_attempts=2 -&gt; RUNNER_OFFLINE</text>
+  <polyline points="1096,244 1096,274 186,274 186,308" fill="none" stroke="#34D399" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arr-async)"/>
+  <polyline points="1096,274 481,274 481,308" fill="none" stroke="#38BDF8" stroke-width="1.8" marker-end="url(#arr-sync)"/>
+  <polyline points="1096,274 776,274 776,308" fill="none" stroke="#A78BFA" stroke-width="1.8" marker-end="url(#arr-db)"/>
+  <polyline points="1096,274 1063,274 1063,308" fill="none" stroke="#FBBF24" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arr-ext)"/>
+  <rect x="56" y="462" width="1130" height="128" rx="8" fill="#0F172A" stroke="#334155" stroke-width="1.3"/>
+  <rect x="56" y="462" width="5" height="128" rx="2.5" fill="#34D399"/>
+  <text x="70" y="484" class="box-title">Durability &amp; Security Guarantees (Why Hybrid Queue + WS Beats Pure WS or Pure Polling)</text>
+  <text x="70" y="502" class="box-sub">1. Survives Render Restarts: Jobs, leases, and results live in Neon; runner reconnects and sends runner.sync.</text>
+  <text x="70" y="518" class="box-sub">2. Survives Brief Wi-Fi Drops: 60s job lease outlives short blips; job.result retry is safely idempotent.</text>
+  <text x="70" y="534" class="box-sub">3. Zero Duplicate Runs: Unique idempotency_key + SELECT ... FOR UPDATE SKIP LOCKED prevent double execution.</text>
+  <text x="70" y="550" class="box-sub">4. Zero Host Compromise: No inbound ports on Windows 11, no Docker socket mount, no raw shell strings, no host secrets.</text>
+
+</svg>

@@ -1,0 +1,23 @@
+%% DevPilot AI — Centralized Hierarchical LLM Gateway (Planned — ADR-004)
+flowchart TD
+    CALL["Agent / RAG Call<br/>gateway.invoke(tier, required_capabilities, messages, schema)<br/>or gateway.embed(texts)"] --> REG["Env-Configured Model Registry<br/>No hardcoded models in agents"]
+    REG --> CAP{"Strict Capability Filter<br/>tool_calling / structured_output / json_mode"}
+    CAP -- "No eligible model" --> FAIL_CAP["Fail Fast<br/>Structured Error (No Silent Downgrade)"]
+    CAP -- "Candidate models" --> QUOTA{"Check Neon quota_usage<br/>Daily RPD / TPD Exhausted?"}
+
+    QUOTA -- "All exhausted" --> FAIL_DAY["Fail Clearly<br/>Wait for Daily Quota Reset"]
+    QUOTA -- "Healthy candidates" --> BUCKET["Two-Level asyncio Token Bucket<br/>1. Account Cap (Groq ~30 / NV ~40 RPM)<br/>2. Per-Model Cap (NV ~13-15 RPM each)"]
+
+    BUCKET --> PROV["Call Provider API<br/>Embeddings: Gemini<br/>Primary Agents: Groq + NVIDIA<br/>Optional Fallback: Gemini Chat"]
+
+    PROV -- "200 OK" --> LOG_OK["Update Neon quota_usage<br/>Emit LangSmith Trace<br/>(provider, model, tokens, latency)"]
+    PROV -- "401 / 400 / Schema Error" --> FAIL_FAST["Fail Immediately<br/>Never Retry (Log Redacted Meta)"]
+    PROV -- "429 Daily RPD/TPD" --> MARK_DAY["Persist exhausted_until in Neon<br/>Never Retry This Model"]
+    MARK_DAY --> FALLBACK["Immediate Fallback to Next<br/>Capability-Matched Healthy Model"]
+
+    PROV -- "429 Transient RPM/TPM" --> COOL["Mark Model in Cooldown<br/>Retry-After OR 30s→60s→120s→240s + jitter"]
+    COOL --> CHECK_OTHER{"Other healthy<br/>candidate exists?"}
+    CHECK_OTHER -- "yes (fallback-first)" --> FALLBACK
+    CHECK_OTHER -- "no (all cooling)" --> WAIT["Bounded Backoff Sleep<br/>(max 4 retries, jitter)"]
+    WAIT --> BUCKET
+    FALLBACK --> BUCKET

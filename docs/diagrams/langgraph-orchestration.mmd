@@ -1,0 +1,37 @@
+%% DevPilot AI — LangGraph Multi-Agent Orchestration & 3-Tier Testing (Planned — ADR-005, ADR-006)
+flowchart TD
+    S["START"] --> P["plan_task (Manager)<br/>Decompose request & check flags"]
+    P --> CB["codebase_node<br/>Exact SQL + Hybrid RRF RAG"]
+    CB --> ST["static_scan_job (Docker)<br/>ruff, mypy, bandit, pip-audit,<br/>eslint, npm audit, semgrep"]
+
+    %% Parallel fan-out sharing retrieved context & static findings
+    ST --> B["bug_detection_node<br/>(Parallel Fan-Out)"]
+    ST --> R["code_review_node<br/>(Parallel Fan-Out)"]
+
+    %% Testing Subgraph
+    B --> TS_ENTRY["testing_subgraph<br/>(max_iters = 3)"]
+    R --> TS_ENTRY
+
+    subgraph TS["Testing Agent Subgraph (Bounded Loop)"]
+        GEN["generate_tests<br/>pytest / hypothesis / vitest"] --> AST["AST Branch Counter<br/>Deterministic Gate"]
+        AST -- "<= 10 branches" --> CONC["python_concolic<br/>CrossHair in Docker"]
+        AST -- "> 10 branches" --> SKIP["Skip CrossHair<br/>Log exceeds_branch_cap<br/>Fallback: Hypothesis"]
+        CONC --> DYN["dispatch_docker_job<br/>pytest / vitest in Docker"]
+        SKIP --> DYN
+        DYN --> ANA["analyze_failures<br/>Classify: Verified / Static / Hypothesis"]
+        ANA -- "failed & iter < 3" --> GEN
+    end
+
+    TS_ENTRY --> GEN
+    ANA -- "passed OR iter == 3" --> DOC{"docs needed?<br/>(include_docs or affected)"}
+
+    DOC -- "yes" --> D["documentation_node"]
+    DOC -- "no" --> AGG["aggregate_report<br/>Verified Failures | Static Findings |<br/>LLM Hypotheses | Limitations | Risks"]
+    D --> AGG
+
+    AGG --> PR{"proposed changes<br/>to write?"}
+    PR -- "no" --> E["END (Report Ready)"]
+    PR -- "yes" --> HITL["human_approval<br/>LangGraph interrupt()<br/>Checkpoint in PostgresSaver"]
+    HITL -- "approved" --> WRITE["create_branch_and_pr<br/>Write-Gated GitHub MCP<br/>(New branch + PR, never main)"]
+    HITL -- "rejected" --> E
+    WRITE --> E

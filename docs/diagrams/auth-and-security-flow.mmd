@@ -1,0 +1,45 @@
+%% DevPilot AI — Authentication, Authorization & HITL Security Flow (Planned — ADR-002, ADR-005)
+sequenceDiagram
+    autonumber
+    participant U as Owner Browser
+    participant FE as React SPA (Vercel)
+    participant BE as FastAPI Backend (Render)
+    participant GH as GitHub OAuth / API
+    participant DB as Neon PostgreSQL
+    participant LG as LangGraph (PostgresSaver)
+    participant LR as Local Runner (Win 11)
+
+    Note over U,DB: 1. Single-User Allowlisted GitHub OAuth Login
+    U->>FE: Click "Sign in with GitHub"
+    FE->>BE: GET /api/auth/login
+    BE-->>U: 302 GitHub Authorize (signed CSRF state)
+    U->>GH: Authorize DevPilot OAuth App
+    GH-->>BE: GET /api/auth/callback?code=...&state=...
+    BE->>BE: Verify CSRF state
+    BE->>GH: Exchange code for access token & fetch user ID
+    alt github_user_id != ALLOWED_GITHUB_USER_ID
+        BE-->>U: 403 Forbidden (non-allowlisted user)
+    else Allowlisted Owner
+        BE->>DB: Upsert user + encrypted_github_token
+        BE-->>U: 302 FRONTEND_ORIGIN + HttpOnly; Secure; SameSite=Lax Cookie
+    end
+
+    Note over LR,BE: 2. Separate Local Runner Authentication
+    LR->>BE: WSS /ws/runner (Authorization: Bearer RUNNER_AUTH_TOKEN)
+    BE->>BE: Constant-time check (hmac.compare_digest)
+    alt Invalid Token
+        BE-->>LR: Close WS (code 4401)
+    else Valid Token
+        BE-->>LR: Accept & wait for runner.sync
+    end
+
+    Note over U,GH: 3. Server-Side HITL Enforcement Before GitHub Writes
+    LG->>DB: Persist approval row (status='pending', diff, branch, PR title)
+    LG->>LG: Pause via interrupt() — checkpoint saved in PostgresSaver
+    BE-->>FE: WSS run.approval_required
+    U->>FE: Review unified diff & click "Approve & Create PR"
+    FE->>BE: POST /api/runs/{run_id}/approval {decision: "approve"}
+    BE->>DB: Verify ownership & UPDATE approvals SET status='approved'
+    BE->>LG: Command(resume=decision) on exact thread_id
+    LG->>DB: Write-Gated MCP re-verifies approval.status == 'approved'
+    LG->>GH: Create branch, commit approved patch, open PR (never push to main)

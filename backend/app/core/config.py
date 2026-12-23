@@ -1,0 +1,86 @@
+from cryptography.fernet import Fernet
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Centralized validated configuration loaded from environment variables."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_env: str = "development"
+    frontend_origin: str = "http://localhost:5173"
+
+    # Neon PostgreSQL (SSL required in production)
+    database_url: str = Field(min_length=1)
+
+    # Auth & Session (single-user allowlist)
+    session_secret: str = Field(min_length=1)
+    token_encryption_key: str = Field(min_length=1)
+    github_client_id: str = Field(min_length=1)
+    github_client_secret: str = Field(min_length=1)
+    github_oauth_redirect_uri: str = "http://localhost:8000/api/auth/callback"
+    allowed_github_user_id: int
+
+    # Local Execution Agent WebSocket auth (ADR-002)
+    runner_auth_token: str = Field(min_length=1)
+
+    # Free-tier LLM API keys (ADR-004)
+    groq_api_key: str | None = None
+    nvidia_api_key: str | None = None
+    gemini_api_key: str | None = None
+
+    # Centralized model registry (never hardcoded in agents)
+    gemini_embedding_model: str = "text-embedding-004"
+    groq_account_rpm_limit: int = 30
+    nvidia_account_rpm_limit: int = 40
+    groq_model_fast: str = "llama-3.1-8b-instant"
+    groq_model_reasoning: str = "llama-3.3-70b-versatile"
+    nvidia_model_1: str = "meta/llama-3.1-70b-instruct"
+    nvidia_model_2: str = "mistralai/mixtral-8x22b-instruct-v0.1"
+    nvidia_model_3: str = "qwen/qwen2.5-coder-32b-instruct"
+    nvidia_per_model_rpm_limit: int = 13
+
+    # LangSmith observability (backend only)
+    langsmith_tracing: bool = False
+    langsmith_api_key: str | None = None
+    langsmith_project: str = "devpilot-ai"
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped.startswith(("postgresql://", "postgres://")):
+            raise ValueError("DATABASE_URL must use postgresql:// or postgres:// scheme.")
+        return stripped
+
+    @field_validator("token_encryption_key")
+    @classmethod
+    def validate_fernet_key(cls, value: str) -> str:
+        stripped = value.strip()
+        try:
+            Fernet(stripped.encode("utf-8"))
+        except Exception as exc:
+            raise ValueError(
+                "TOKEN_ENCRYPTION_KEY must be a valid 32-byte url-safe base64 Fernet key."
+            ) from exc
+        return stripped
+
+    @field_validator("session_secret", "github_client_id", "github_client_secret", "runner_auth_token")
+    @classmethod
+    def validate_non_blank_secret(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Secret configuration value must not be blank.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_production_secret_lengths(self) -> "Settings":
+        if self.app_env.lower() == "production":
+            if len(self.session_secret) < 32:
+                raise ValueError("SESSION_SECRET must be at least 32 characters in production.")
+            if len(self.runner_auth_token) < 32:
+                raise ValueError("RUNNER_AUTH_TOKEN must be at least 32 characters in production.")
+        return self
+
+
+settings = Settings()  # type: ignore[call-arg]

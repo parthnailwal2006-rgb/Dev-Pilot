@@ -1,0 +1,92 @@
+import asyncio
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.store.postgres.aio import AsyncPostgresStore
+
+from app.db.pool import close_pool, get_pool, init_pool
+
+_thread_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+_thread_locks_guard = asyncio.Lock()
+
+
+@asynccontextmanager
+async def acquire_thread_lock(thread_id: str) -> AsyncIterator[None]:
+    """Serialize concurrent graph/state operations targeting the same thread_id."""
+    if not thread_id or not thread_id.strip():
+        raise ValueError("thread_id must be a non-empty string.")
+
+    async with _thread_locks_guard:
+        lock, waiters = _thread_locks.get(thread_id, (asyncio.Lock(), 0))
+        _thread_locks[thread_id] = (lock, waiters + 1)
+
+    try:
+        async with lock:
+            yield
+    finally:
+        async with _thread_locks_guard:
+            current_lock, waiters = _thread_locks[thread_id]
+            if waiters <= 1 and not current_lock.locked():
+                _thread_locks.pop(thread_id, None)
+            else:
+                _thread_locks[thread_id] = (current_lock, waiters - 1)
+
+
+def get_checkpointer() -> AsyncPostgresSaver:
+    """Return an AsyncPostgresSaver backed by the shared application pool."""
+    return AsyncPostgresSaver(conn=cast(Any, get_pool()))
+
+
+def get_store() -> AsyncPostgresStore:
+    """Return an AsyncPostgresStore backed by the shared application pool."""
+    return AsyncPostgresStore(conn=cast(Any, get_pool()))
+
+
+async def setup_langgraph_tables() -> None:
+    """One-time idempotent creation of LangGraph checkpoint & store tables in Neon."""
+    await init_pool()
+    try:
+        store = get_store()
+        checkpointer = get_checkpointer()
+        await store.setup()
+        await checkpointer.setup()
+        print("LangGraph checkpoint and store tables ready.")
+    finally:
+        await close_pool()
+
+
+def prefs_namespace(user_id: str) -> tuple[str, str]:
+    return ("prefs", user_id)
+
+
+def repo_context_namespace(user_id: str, repo_id: str) -> tuple[str, str, str]:
+    return ("repo_context", user_id, repo_id)
+
+
+def lessons_namespace(user_id: str, repo_id: str) -> tuple[str, str, str]:
+    return ("lessons", user_id, repo_id)
+
+
+async def prune_old_checkpoints(days: int = 30) -> int:
+    """Delete checkpoints older than `days` to keep Neon free-tier storage healthy."""
+    if days < 1:
+        raise ValueError("days must be at least 1.")
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    async with get_pool().connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            "DELETE FROM checkpoints WHERE (checkpoint->>'ts')::timestamptz < %s",
+            (cutoff,),
+        )
+        deleted = cur.rowcount or 0
+    return deleted
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        asyncio.run(setup_langgraph_tables(), loop_factory=asyncio.SelectorEventLoop)
+    else:
+        asyncio.run(setup_langgraph_tables())

@@ -1,0 +1,217 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 820" width="1280" height="820">
+  <defs>
+    <style>
+      .bg { fill: #0F172A; }
+      .title { font: 700 22px 'Segoe UI', Inter, Arial, sans-serif; fill: #F8FAFC; }
+      .subtitle { font: 400 12.5px 'Segoe UI', Inter, Arial, sans-serif; fill: #94A3B8; }
+      .zone { fill: #111827; stroke: #334155; stroke-width: 1.5; stroke-dasharray: 6 4; rx: 12; }
+      .zone-title { font: 700 12px 'Segoe UI', Inter, Arial, sans-serif; fill: #CBD5E1; letter-spacing: 0.4px; }
+      .box { fill: #1E293B; stroke: #38BDF8; stroke-width: 1.6; rx: 10; }
+      .box-stm { fill: #1E1B4B; stroke: #A78BFA; stroke-width: 1.8; rx: 10; }
+      .box-ltm { fill: #064E3B; stroke: #34D399; stroke-width: 1.8; rx: 10; }
+      .box-hitl { fill: #451A03; stroke: #F59E0B; stroke-width: 1.8; rx: 10; }
+      .box-end { fill: #1E293B; stroke: #94A3B8; stroke-width: 1.6; rx: 18; }
+      .box-title { font: 700 13px 'Segoe UI', Inter, Arial, sans-serif; fill: #F8FAFC; }
+      .box-sub { font: 400 11px 'Segoe UI', Inter, Arial, sans-serif; fill: #CBD5E1; }
+      .box-mono { font: 400 10.5px 'Consolas', 'JetBrains Mono', monospace; fill: #94A3B8; }
+      .badge-stm { font: 700 10px 'Segoe UI', Inter, Arial, sans-serif; fill: #DDD6FE; }
+      .badge-ltm { font: 700 10px 'Segoe UI', Inter, Arial, sans-serif; fill: #A7F3D0; }
+      .badge-hitl { font: 700 10px 'Segoe UI', Inter, Arial, sans-serif; fill: #FDE68A; }
+      .edge-lbl { font: 600 10.5px 'Segoe UI', Inter, Arial, sans-serif; fill: #E2E8F0; }
+      .legend-txt { font: 400 11px 'Segoe UI', Inter, Arial, sans-serif; fill: #CBD5E1; }
+    </style>
+    <marker id="arr-flow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38BDF8"/>
+    </marker>
+    <marker id="arr-stm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#A78BFA"/>
+    </marker>
+    <marker id="arr-ltm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+    <marker id="arr-hitl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" width="1280" height="820"/>
+
+  <!-- Header -->
+  <text x="32" y="38" class="title">DevPilot AI — Core LangGraph, STM &amp; LTM Execution Flow</text>
+  <text x="32" y="58" class="subtitle">Pure core graph &amp; memory lifecycle: thread locking, AsyncPostgresSaver (STM), AsyncPostgresStore (LTM), Hybrid RAG, Testing Subgraph, and HITL interrupt</text>
+
+  <!-- Row 1: Query -> Thread Lock -> STM Load -> START -->
+  <rect x="32" y="84" width="230" height="68" class="box"/>
+  <text x="46" y="108" class="box-title">1. User Query Input</text>
+  <text x="46" y="126" class="box-sub">user_request, user_id, repo_id</text>
+  <text x="46" y="142" class="box-mono">thread_id = "thread-&lt;uuid&gt;"</text>
+
+  <path d="M 262 118 L 310 118" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+
+  <rect x="314" y="84" width="265" height="68" class="box"/>
+  <text x="328" y="108" class="box-title">2. acquire_thread_lock(thread_id)</text>
+  <text x="328" y="126" class="box-sub">Ref-counted asyncio.Lock per thread</text>
+  <text x="328" y="142" class="box-mono">Prevents concurrent state races</text>
+
+  <path d="M 579 118 L 627 118" stroke="#A78BFA" stroke-width="2" fill="none" marker-end="url(#arr-stm)"/>
+
+  <rect x="631" y="84" width="335" height="68" class="box-stm"/>
+  <text x="645" y="104" class="badge-stm">STM TRIGGER #1 — LOAD / CHECKPOINT</text>
+  <text x="645" y="122" class="box-title">AsyncPostgresSaver (checkpointer)</text>
+  <text x="645" y="140" class="box-sub">Loads thread state; saves after every node step</text>
+
+  <path d="M 966 118 L 1018 118" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+
+  <rect x="1022" y="94" width="110" height="48" class="box-end"/>
+  <text x="1055" y="123" class="box-title">START</text>
+
+  <!-- Arrow START -> plan_task_node -->
+  <path d="M 1077 142 L 1077 176 L 540 176 L 540 202" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+
+  <!-- Row 2: LTM Read + STM Trim -> plan_task_node -> codebase_node -->
+  <rect x="32" y="200" width="320" height="82" class="box-ltm"/>
+  <text x="46" y="220" class="badge-ltm">LTM TRIGGER #1 — SCOPED READ</text>
+  <text x="46" y="238" class="box-title">AsyncPostgresStore.asearch(limit=3)</text>
+  <text x="46" y="256" class="box-sub">("repo_context", user_id, repo_id)</text>
+  <text x="46" y="272" class="box-sub">("lessons", user_id, repo_id)</text>
+
+  <rect x="32" y="294" width="320" height="68" class="box-stm"/>
+  <text x="46" y="314" class="badge-stm">STM TRIGGER #2 — HISTORY TRIM</text>
+  <text x="46" y="332" class="box-title">trim_conversation_history()</text>
+  <text x="46" y="350" class="box-mono">trim_messages(max_tokens=3000, strategy="last")</text>
+
+  <path d="M 352 240 L 408 240" stroke="#34D399" stroke-width="2" stroke-dasharray="5 3" fill="none" marker-end="url(#arr-ltm)"/>
+  <path d="M 352 328 L 382 328 L 382 262 L 408 262" stroke="#A78BFA" stroke-width="2" stroke-dasharray="5 3" fill="none" marker-end="url(#arr-stm)"/>
+
+  <rect x="412" y="206" width="260" height="84" class="box"/>
+  <text x="426" y="230" class="box-title">plan_task_node (Manager)</text>
+  <text x="426" y="248" class="box-sub">Uses user_request + LTM + trimmed STM</text>
+  <text x="426" y="266" class="box-mono">Outputs: task_plan, search_query,</text>
+  <text x="426" y="280" class="box-mono">include_docs flag (role_tier="fast")</text>
+
+  <path d="M 672 248 L 728 248" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+
+  <rect x="732" y="206" width="365" height="84" class="box"/>
+  <text x="746" y="230" class="box-title">codebase_node (Single RAG Pass)</text>
+  <text x="746" y="248" class="box-sub">hybrid_search(repo_id, query, top_k=8)</text>
+  <text x="746" y="266" class="box-mono">Exact Symbol + tsvector GIN + pgvector HNSW (RRF)</text>
+  <text x="746" y="280" class="box-mono">Saves shared retrieved_context_summary</text>
+
+  <!-- Row 3: Parallel Fan-Out -->
+  <path d="M 914 290 L 914 322 L 560 322 L 560 350" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <path d="M 914 290 L 914 322 L 1015 322 L 1015 350" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <text x="690" y="316" class="edge-lbl">Parallel Fan-Out (reuses retrieved_context_summary — 0 extra RAG calls)</text>
+
+  <rect x="412" y="354" width="295" height="72" class="box"/>
+  <text x="426" y="378" class="box-title">bug_detection_node</text>
+  <text x="426" y="396" class="box-sub">Reasoning LLM -> logic &amp; edge-case bugs</text>
+  <text x="426" y="414" class="box-mono">Forces category="llm_hypothesis"</text>
+
+  <rect x="865" y="354" width="295" height="72" class="box"/>
+  <text x="879" y="378" class="box-title">code_review_node</text>
+  <text x="879" y="396" class="box-sub">Reasoning LLM -> security &amp; architecture</text>
+  <text x="879" y="414" class="box-mono">Forces category="llm_hypothesis"</text>
+
+  <!-- Merge into Testing Subgraph -->
+  <path d="M 560 426 L 560 456 L 745 456 L 745 480" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <path d="M 1015 426 L 1015 456 L 835 456 L 835 480" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <text x="675" y="450" class="edge-lbl">operator.add(findings)</text>
+
+  <!-- Row 4: Testing Subgraph + Docs + Aggregate + LTM Write -->
+  <rect x="412" y="478" width="510" height="104" class="zone"/>
+  <text x="426" y="498" class="zone-title">testing_subgraph (Bounded Loop: max_iters = 3)</text>
+
+  <rect x="428" y="510" width="478" height="58" class="box"/>
+  <text x="442" y="532" class="box-title">run_testing_cycle</text>
+  <text x="442" y="550" class="box-sub">Enqueues python_static, python_test, python_concolic (&lt;=10 AST branches, Docker --network none)</text>
+  <text x="442" y="563" class="box-mono">Outputs verified_failure / static_finding; loops if failed &gt; 0 and iter &lt; 3</text>
+
+  <!-- Loopback arrow inside testing subgraph -->
+  <path d="M 906 539 L 936 539 L 936 518 L 910 518" stroke="#38BDF8" stroke-width="1.8" fill="none" marker-end="url(#arr-flow)"/>
+  <text x="942" y="534" class="edge-lbl">retry (&lt;3)</text>
+
+  <!-- Subgraph -> include_docs? -->
+  <path d="M 667 582 L 667 616" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <text x="676" y="604" class="edge-lbl">failed == 0 OR iter == 3</text>
+
+  <rect x="572" y="620" width="190" height="46" class="box"/>
+  <text x="612" y="647" class="box-title">include_docs?</text>
+
+  <path d="M 572 643 L 490 643" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <text x="518" y="636" class="edge-lbl">Yes</text>
+
+  <rect x="275" y="615" width="211" height="56" class="box"/>
+  <text x="290" y="638" class="box-title">documentation_node</text>
+  <text x="290" y="656" class="box-mono">Generates doc_patch_diff</text>
+
+  <path d="M 380 671 L 380 700 L 456 700" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <path d="M 667 666 L 667 700 L 620 700" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <text x="674" y="688" class="edge-lbl">No</text>
+
+  <!-- aggregate_report_node -->
+  <rect x="350" y="704" width="330" height="72" class="box"/>
+  <text x="364" y="728" class="box-title">aggregate_report_node</text>
+  <text x="364" y="746" class="box-sub">Groups: verified_failures | static_findings | llm_hypotheses</text>
+  <text x="364" y="762" class="box-mono">+ test_summary, limitations, remaining_risks</text>
+
+  <!-- LTM Write -->
+  <path d="M 350 740 L 294 740" stroke="#34D399" stroke-width="2" stroke-dasharray="5 3" fill="none" marker-end="url(#arr-ltm)"/>
+  <rect x="32" y="700" width="258" height="80" class="box-ltm"/>
+  <text x="46" y="720" class="badge-ltm">LTM TRIGGER #2 — LESSON WRITE</text>
+  <text x="46" y="738" class="box-title">AsyncPostgresStore.aput()</text>
+  <text x="46" y="756" class="box-sub">("lessons", user_id, repo_id)</text>
+  <text x="46" y="771" class="box-mono">Saves concise note if verified_failures</text>
+
+  <!-- Row 5: HITL Gate + STM Pause + PR Node + END -->
+  <path d="M 680 740 L 732 740" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <rect x="736" y="714" width="160" height="52" class="box"/>
+  <text x="752" y="738" class="box-title">Has patch diff?</text>
+  <text x="752" y="754" class="box-mono">_route_approval()</text>
+
+  <!-- No diff -> END -->
+  <path d="M 816 766 L 816 798 L 1165 798 L 1165 768" stroke="#38BDF8" stroke-width="2" fill="none" marker-end="url(#arr-flow)"/>
+  <text x="826" y="790" class="edge-lbl">No</text>
+
+  <!-- Yes diff -> human_approval_node -->
+  <path d="M 896 740 L 944 740" stroke="#F59E0B" stroke-width="2" fill="none" marker-end="url(#arr-hitl)"/>
+  <text x="908" y="732" class="edge-lbl">Yes</text>
+
+  <rect x="948" y="616" width="298" height="82" class="box-hitl"/>
+  <text x="962" y="636" class="badge-hitl">HITL GATE — interrupt()</text>
+  <text x="962" y="654" class="box-title">human_approval_node</text>
+  <text x="962" y="672" class="box-sub">Inserts pending approval -&gt; pauses graph</text>
+  <text x="962" y="688" class="box-mono">Resumes via Command(resume=decision)</text>
+
+  <path d="M 948 740 L 948 740" stroke="none"/>
+  <path d="M 948 740 L 990 740 L 990 702" stroke="#F59E0B" stroke-width="2" fill="none" marker-end="url(#arr-hitl)"/>
+
+  <!-- STM Pause/Resume box -->
+  <rect x="948" y="492" width="298" height="72" class="box-stm"/>
+  <text x="962" y="512" class="badge-stm">STM TRIGGER #3 — PAUSE &amp; RESUME</text>
+  <text x="962" y="530" class="box-title">AsyncPostgresSaver (Neon Checkpoint)</text>
+  <text x="962" y="548" class="box-sub">Thread sleeps in Neon until user decides</text>
+
+  <path d="M 1097 616 L 1097 568" stroke="#A78BFA" stroke-width="2" stroke-dasharray="5 3" fill="none" marker-end="url(#arr-stm)"/>
+  <path d="M 1117 568 L 1117 612" stroke="#A78BFA" stroke-width="2" stroke-dasharray="5 3" fill="none" marker-end="url(#arr-stm)"/>
+
+  <!-- Approved -> create_pr_node -> END -->
+  <path d="M 1097 698 L 1097 716" stroke="#F59E0B" stroke-width="2" fill="none" marker-end="url(#arr-hitl)"/>
+  <rect x="1008" y="720" width="110" height="44" class="box"/>
+  <text x="1024" y="746" class="box-title">Approved?</text>
+
+  <path d="M 1063 764 L 1063 780 L 1132 780" stroke="#94A3B8" stroke-width="1.8" fill="none" marker-end="url(#arr-flow)"/>
+  <text x="1068" y="776" class="edge-lbl">No</text>
+
+  <path d="M 1118 742 L 1140 742" stroke="#34D399" stroke-width="2" fill="none" marker-end="url(#arr-ltm)"/>
+  <rect x="1144" y="718" width="106" height="48" class="box-end"/>
+  <text x="1178" y="747" class="box-title">END</text>
+
+  <rect x="1008" y="388" width="238" height="72" class="box-hitl"/>
+  <text x="1022" y="408" class="badge-hitl">WRITE-GATED GITHUB MCP</text>
+  <text x="1022" y="426" class="box-title">create_pr_node</text>
+  <text x="1022" y="444" class="box-sub">New branch + PR (never main)</text>
+
+  <path d="M 1118 730 L 1258 730 L 1258 424 L 1250 424" stroke="#34D399" stroke-width="2" fill="none" marker-end="url(#arr-ltm)"/>
+  <text x="1126" y="714" class="edge-lbl">Yes -&gt; create_pr_node -&gt; END</text>
+</svg>

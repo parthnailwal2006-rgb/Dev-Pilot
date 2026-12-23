@@ -1,0 +1,167 @@
+import { useEffect, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import { Check, X } from "lucide-react";
+import toast from "react-hot-toast";
+import Layout from "../components/Layout";
+import DiffViewer from "../components/DiffViewer";
+import { apiRequest } from "../api/httpClient";
+
+export default function ApprovalPage() {
+  const { runId } = useParams();
+  const navigate = useNavigate();
+  const [approval, setApproval] = useState(null);
+  const [branchName, setBranchName] = useState("");
+  const [prTitle, setPrTitle] = useState("");
+  const [comment, setComment] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await apiRequest(`/api/runs/${runId}/approval`);
+        if (!active) return;
+        setApproval(data);
+        setBranchName(data?.proposed_branch || "");
+        setPrTitle(data?.proposed_pr_title || "");
+      } catch (err) {
+        if (active) {
+          setError(err.message);
+          toast.error(err.message, { id: `approval-load-error-${runId}` });
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [runId]);
+
+  async function submitDecision(decision) {
+    setError(null);
+    if (decision === "approve" && (!branchName.trim() || !prTitle.trim())) {
+      const msg = "Branch name and PR title are required before approving.";
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+    setSubmitting(true);
+    const toastId = toast.loading(
+      decision === "approve" ? "Approving & creating PR..." : "Rejecting proposed changes..."
+    );
+    try {
+      await apiRequest(`/api/runs/${runId}/approval`, {
+        method: "POST",
+        body: JSON.stringify({
+          decision,
+          branch_name: branchName.trim(),
+          pr_title: prTitle.trim(),
+          comment: comment.trim() || undefined,
+        }),
+      });
+      toast.success(
+        decision === "approve"
+          ? "Approved! Resuming workflow to create PR."
+          : "Changes rejected.",
+        { id: toastId }
+      );
+      navigate(`/runs/${runId}`);
+    } catch (err) {
+      setError(err.message);
+      toast.error(err.message, { id: toastId });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const alreadyDecided = approval && approval.approval_status && approval.approval_status !== "pending";
+
+  return (
+    <Layout>
+      <div className="stack">
+        <div>
+          <h1 style={{ margin: 0 }}>Human Approval Gate</h1>
+          <p className="muted" style={{ margin: "4px 0 0" }}>
+            Nothing is written to GitHub until you click Approve. DevPilot never pushes directly to <code>main</code>.
+          </p>
+        </div>
+
+        {error && <div role="alert" className="alert-error">{error}</div>}
+
+        {loading ? (
+          <div className="card muted">Loading proposed changes...</div>
+        ) : !approval ? (
+          <div className="card muted">No pending approval found for this run.</div>
+        ) : (
+          <>
+            <div className="card stack">
+              <div className="space-between">
+                <strong>Proposed Branch &amp; PR Metadata</strong>
+                <span className="badge badge-static">Status: {approval.approval_status}</span>
+              </div>
+              <label>
+                <strong>Branch Name</strong>
+                <input
+                  className="input"
+                  value={branchName}
+                  onChange={(e) => setBranchName(e.target.value)}
+                  disabled={submitting || alreadyDecided}
+                />
+              </label>
+              <label>
+                <strong>PR Title</strong>
+                <input
+                  className="input"
+                  value={prTitle}
+                  onChange={(e) => setPrTitle(e.target.value)}
+                  disabled={submitting || alreadyDecided}
+                />
+              </label>
+              <label>
+                <strong>Comment (optional)</strong>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  disabled={submitting || alreadyDecided}
+                />
+              </label>
+            </div>
+
+            <div className="stack" style={{ gap: 8 }}>
+              <h3 style={{ margin: 0 }}>Proposed Unified Diff</h3>
+              <DiffViewer diff={approval.diffs} />
+            </div>
+
+            {!alreadyDecided && (
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-success"
+                  disabled={submitting}
+                  onClick={() => submitDecision("approve")}
+                >
+                  <Check size={16} />
+                  {submitting ? "Submitting..." : "Approve & Create PR"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={submitting}
+                  onClick={() => submitDecision("reject")}
+                >
+                  <X size={16} />
+                  Reject
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Layout>
+  );
+}

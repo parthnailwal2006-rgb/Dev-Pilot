@@ -1,0 +1,43 @@
+%% DevPilot AI — Hybrid Neon-Backed Job Queue & Docker Runner Lifecycle (Planned — ADR-002)
+sequenceDiagram
+    autonumber
+    participant LG as LangGraph Testing Subgraph
+    participant BE as FastAPI Backend (Render)
+    participant DB as Neon (execution_jobs)
+    participant LR as Local Runner (Windows 11)
+    participant BC as AST Branch Counter
+    participant DK as Docker (--network none)
+
+    LG->>BE: Create typed job (job_type, idempotency_key)
+    BE->>DB: INSERT status='pending', max_attempts=2
+    BE-->>LR: WSS job.available {job_id, job_type} (wakeup ping)
+
+    Note over LR,DB: Atomic Claim Prevents Duplicate Execution
+    LR->>BE: POST /api/runner/jobs/claim (Bearer RUNNER_AUTH_TOKEN)
+    BE->>DB: SELECT ... FOR UPDATE SKIP LOCKED; SET status='leased', lease=60s
+    DB-->>BE: Job payload
+    BE-->>LR: Claimed job
+
+    LR->>LR: realpath workspace containment check
+    alt job_type == 'python_concolic'
+        LR->>BC: Count AST branches per function
+        BC-->>LR: <= 10 eligible | > 10 skipped (exceeds_branch_cap)
+    end
+
+    LR->>DK: Run allowlisted exec array (RO rootfs, non-root, --cap-drop ALL, 120s max)
+    loop Every 15 seconds during execution
+        LR->>BE: WSS runner.heartbeat {active_job_ids, docker_healthy}
+        BE->>DB: Renew lease_expires_at = NOW() + 60s
+        DK-->>LR: stdout / stderr chunks
+        LR->>BE: WSS job.log {job_id, seq, stream, chunk}
+        BE-->>BE: Relay to UI via WSS /ws/ui
+    end
+
+    DK-->>LR: Exit code + structured output
+    LR->>LR: Cleanup temp workspace (finally block)
+    LR->>BE: WSS/POST job.result (idempotency_key, status, result_json)
+    BE->>DB: Guard terminal state; UPDATE status='completed', result_json
+    BE-->>LG: Return structured test / static / concolic report
+
+    Note over LR,BE: Failure & Reconnect Recovery
+    Note right of LR: Wi-Fi drop: exponential backoff (2s → 30s + jitter)<br/>On reconnect: send runner.sync {active_job_ids}<br/>45s silence marks Runner Offline in UI

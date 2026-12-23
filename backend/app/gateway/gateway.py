@@ -1,0 +1,189 @@
+import asyncio
+import logging
+import re
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from langchain_groq import ChatGroq
+from langchain_nvidia_ai_endpoints import ChatNVIDIA
+from pydantic import SecretStr
+
+from app.core.config import settings
+from app.core.errors import AppError
+from app.gateway.rate_limiter import rate_limiter
+from app.gateway.registry import ModelSpec, select_candidates
+
+logger = logging.getLogger("devpilot.gateway")
+RETRY_DELAYS = (30.0, 60.0, 120.0, 240.0)
+
+
+def _jitter(min_s: float = 0.5, max_s: float = 3.0) -> float:
+    span_ms = max(1, int((max_s - min_s) * 1000))
+    return min_s + (secrets.randbelow(span_ms) / 1000.0)
+
+
+def _build_client(spec: ModelSpec, temperature: float = 0.0) -> Any:
+    if spec.provider == "groq":
+        api_key = SecretStr(settings.groq_api_key) if settings.groq_api_key else None
+        return ChatGroq(model=spec.model_id, api_key=api_key, temperature=temperature)
+    if spec.provider == "nvidia":
+        return ChatNVIDIA(model=spec.model_id, api_key=settings.nvidia_api_key, temperature=temperature)
+    raise AppError("UNSUPPORTED_PROVIDER", f"Unsupported chat provider: {spec.provider}", 500)
+
+
+def _extract_tokens(result: Any) -> int:
+    meta = getattr(result, "usage_metadata", None)
+    if isinstance(meta, dict):
+        return int(meta.get("total_tokens") or 0)
+    return 0
+
+
+def _classify_error(exc: Exception) -> tuple[str, float | None]:
+    status_code = getattr(exc, "status_code", None)
+    resp = getattr(exc, "response", None)
+    if status_code is None and resp is not None:
+        status_code = getattr(resp, "status_code", None)
+
+    msg = str(exc).lower()
+    if status_code in (401, 403) or re.search(r"\b401\b", msg) or "invalid api key" in msg or "unauthorized" in msg:
+        return "non_retryable", None
+    if status_code in (400, 404, 422) or re.search(r"\b400\b", msg) or "invalid model" in msg or "model not found" in msg:
+        return "non_retryable", None
+    if "per day" in msg or "daily quota" in msg or "rpd" in msg or "tpd" in msg:
+        return "daily_exhausted", None
+    if status_code == 429 or re.search(r"\b429\b", msg) or "rate limit" in msg or "too many requests" in msg:
+        retry_after = None
+        if resp is not None and hasattr(resp, "headers"):
+            raw = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+            if raw and raw.isdigit():
+                retry_after = float(raw)
+        return "rate_limit", retry_after
+    return "transient", None
+
+
+async def invoke_chat(
+    messages: list[Any],
+    role_tier: str = "reasoning",
+    required_capabilities: set[str] | None = None,
+    schema: Any = None,
+    temperature: float = 0.0,
+) -> tuple[Any, dict[str, Any]]:
+    """Invoke the highest-priority capable chat model with fallback-first cooldowns and retries."""
+    caps = set(required_capabilities or set())
+    if schema is not None:
+        caps.add("structured_output")
+    candidates = select_candidates(role_tier=role_tier, required_capabilities=caps)
+    if not candidates:
+        raise AppError("NO_CAPABLE_MODEL", "No configured LLM supports the required capabilities.", 503)
+
+    last_error: Exception | None = None
+    for retry_idx in range(len(RETRY_DELAYS) + 1):
+        tried_any = False
+        for spec in candidates:
+            if await rate_limiter.is_daily_exhausted(spec):
+                continue
+            if not await rate_limiter.can_attempt(spec):
+                continue
+            tried_any = True
+            try:
+                client = _build_client(spec, temperature=temperature)
+                runnable = client.with_structured_output(schema) if schema is not None else client
+                result = await runnable.ainvoke(messages)
+                await rate_limiter.record_usage(spec, tokens=_extract_tokens(result))
+                return result, {"provider": spec.provider, "model": spec.model_id, "retry_count": retry_idx}
+            except Exception as exc:
+                last_error = exc
+                kind, retry_after = _classify_error(exc)
+                logger.warning(
+                    "Gateway error provider=%s model=%s kind=%s retry=%s",
+                    spec.provider,
+                    spec.model_id,
+                    kind,
+                    retry_idx,
+                )
+                if kind == "non_retryable":
+                    raise AppError("LLM_NON_RETRYABLE", f"Non-retryable LLM error on {spec.provider}.", 502) from exc
+                if kind == "daily_exhausted":
+                    reset_at = (datetime.now(UTC) + timedelta(days=1)).replace(
+                        hour=0, minute=0, second=0, microsecond=0
+                    )
+                    await rate_limiter.mark_daily_exhausted(spec, reset_at)
+                    continue
+                if kind == "rate_limit":
+                    cooldown = (
+                        retry_after
+                        if retry_after is not None
+                        else RETRY_DELAYS[min(retry_idx, len(RETRY_DELAYS) - 1)]
+                    )
+                    await rate_limiter.mark_cooldown(spec, cooldown + _jitter())
+                    continue
+                await rate_limiter.mark_cooldown(spec, 5.0)
+
+        if retry_idx < len(RETRY_DELAYS):
+            wait_s = RETRY_DELAYS[retry_idx] + _jitter()
+            logger.info(
+                "All candidates cooling (tried_any=%s); sleeping %.1fs before retry %s",
+                tried_any,
+                wait_s,
+                retry_idx + 1,
+            )
+            await asyncio.sleep(wait_s)
+
+    raise AppError("LLM_EXHAUSTED", "All configured LLM providers failed or hit rate limits.", 503) from last_error
+
+
+async def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Generate vector embeddings via Gemini through the shared rate limiter and error envelope."""
+    if not texts:
+        return []
+    if not settings.gemini_api_key:
+        raise AppError("MISSING_GEMINI_KEY", "GEMINI_API_KEY is required for embeddings.", 503)
+
+    model_name = settings.gemini_embedding_model.removeprefix("models/")
+    spec = ModelSpec(
+        provider="gemini",
+        model_id=model_name,
+        role_tier="embedding",
+        capabilities=frozenset({"embedding"}),
+        account_group="gemini",
+        account_rpm_limit=100,
+        model_rpm_limit=100,
+        priority=100,
+    )
+    embedder = GoogleGenerativeAIEmbeddings(
+        model=f"models/{model_name}",
+        google_api_key=SecretStr(settings.gemini_api_key),
+    )
+
+    last_error: Exception | None = None
+    for retry_idx in range(len(RETRY_DELAYS) + 1):
+        if await rate_limiter.is_daily_exhausted(spec):
+            raise AppError("EMBEDDING_QUOTA_EXHAUSTED", "Daily Gemini embedding quota exhausted.", 503)
+        if await rate_limiter.can_attempt(spec):
+            try:
+                vectors = await embedder.aembed_documents(texts)
+                await rate_limiter.record_usage(spec, tokens=0)
+                return vectors
+            except Exception as exc:
+                last_error = exc
+                kind, retry_after = _classify_error(exc)
+                if kind == "non_retryable":
+                    raise AppError("EMBEDDING_NON_RETRYABLE", "Non-retryable Gemini embedding error.", 502) from exc
+                if kind == "daily_exhausted":
+                    reset_at = (datetime.now(UTC) + timedelta(days=1)).replace(
+                        hour=0, minute=0, second=0, microsecond=0
+                    )
+                    await rate_limiter.mark_daily_exhausted(spec, reset_at)
+                    raise AppError("EMBEDDING_QUOTA_EXHAUSTED", "Daily Gemini embedding quota exhausted.", 503) from exc
+                cooldown = (
+                    retry_after
+                    if retry_after is not None
+                    else RETRY_DELAYS[min(retry_idx, len(RETRY_DELAYS) - 1)]
+                )
+                await rate_limiter.mark_cooldown(spec, cooldown + _jitter())
+        if retry_idx < len(RETRY_DELAYS):
+            await asyncio.sleep(RETRY_DELAYS[retry_idx] + _jitter())
+
+    raise AppError("EMBEDDING_EXHAUSTED", "Gemini embedding failed after retries.", 503) from last_error

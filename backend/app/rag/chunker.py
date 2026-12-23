@@ -1,0 +1,148 @@
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path, PureWindowsPath
+
+import tree_sitter_javascript as tsjs
+import tree_sitter_python as tspython
+import tree_sitter_typescript as tsts
+from tree_sitter import Language, Parser
+
+EXCLUDED_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__", ".venv", "venv", "coverage"}
+EXCLUDED_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock"}
+MAX_FILE_BYTES = 250_000
+
+# Language objects are immutable and thread-safe; Parser instances are created per call.
+_LANGUAGES: dict[str, tuple[str, Language]] = {
+    ".py": ("python", Language(tspython.language())),
+    ".js": ("javascript", Language(tsjs.language())),
+    ".jsx": ("javascript", Language(tsjs.language())),
+    ".ts": ("typescript", Language(tsts.language_typescript())),
+    ".tsx": ("typescript", Language(tsts.language_tsx())),
+}
+_SYMBOL_TYPES = {
+    "function_definition",
+    "class_definition",
+    "function_declaration",
+    "class_declaration",
+    "method_definition",
+    "arrow_function",
+}
+_CLASS_TYPES = {"class_definition", "class_declaration"}
+
+
+@dataclass
+class CodeChunk:
+    """A single AST- or line-window-extracted code chunk ready for embedding and indexing."""
+
+    file_path: str
+    language: str
+    symbol_name: str
+    symbol_type: str
+    start_line: int
+    end_line: int
+    content: str
+    content_hash: str
+
+
+def should_index_file(rel_path: str, size_bytes: int) -> bool:
+    """Return True if a repository-relative path is eligible for indexing."""
+    if not rel_path or size_bytes > MAX_FILE_BYTES:
+        return False
+    p = Path(rel_path)
+    if rel_path.startswith(("/", "\\")) or p.is_absolute() or PureWindowsPath(rel_path).drive or ".." in p.parts:
+        return False
+    if p.name in EXCLUDED_FILES:
+        return False
+    if any(part in EXCLUDED_DIRS or (part.startswith(".") and part not in {".", ".."}) for part in p.parts):
+        return False
+    return p.suffix.lower() in {".py", ".js", ".jsx", ".ts", ".tsx", ".sql"}
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _extract_symbol_name(node, data: bytes) -> str:
+    name_node = node.child_by_field_name("name")
+    if name_node is None and node.type == "arrow_function" and node.parent is not None:
+        for field in ("name", "key", "property"):
+            name_node = node.parent.child_by_field_name(field)
+            if name_node is not None:
+                break
+    if name_node is None:
+        return ""
+    return data[name_node.start_byte:name_node.end_byte].decode("utf-8", errors="ignore")
+
+
+def chunk_source(file_path: str, source: str) -> list[CodeChunk]:
+    """Chunk source code by AST symbols (with overlapping line-window fallback)."""
+    if "\x00" in source:
+        return []
+
+    ext = Path(file_path).suffix.lower()
+    if ext not in _LANGUAGES:
+        return _line_fallback(file_path, "sql" if ext == ".sql" else "text", source)
+
+    lang, language = _LANGUAGES[ext]
+    parser = Parser(language)
+    data = source.encode("utf-8")
+    tree = parser.parse(data)
+    chunks: list[CodeChunk] = []
+
+    def walk(node) -> None:
+        if node.type in _SYMBOL_TYPES:
+            symbol_name = _extract_symbol_name(node, data)
+            snippet = data[node.start_byte:node.end_byte].decode("utf-8", errors="ignore")
+            chunks.append(
+                CodeChunk(
+                    file_path=file_path,
+                    language=lang,
+                    symbol_name=symbol_name,
+                    symbol_type=node.type,
+                    start_line=node.start_point[0] + 1,
+                    end_line=node.end_point[0] + 1,
+                    content=snippet,
+                    content_hash=_hash(snippet),
+                )
+            )
+            if node.type not in _CLASS_TYPES:
+                return
+        for child in node.children:
+            walk(child)
+
+    walk(tree.root_node)
+    return chunks or _line_fallback(file_path, lang, source)
+
+
+def _line_fallback(
+    file_path: str,
+    language: str,
+    source: str,
+    window: int = 80,
+    overlap: int = 15,
+) -> list[CodeChunk]:
+    """Split source into overlapping line windows when AST symbols are unavailable."""
+    lines = source.splitlines()
+    if not lines:
+        return []
+    step = max(1, window - max(0, overlap))
+    out: list[CodeChunk] = []
+    for start in range(0, len(lines), step):
+        end = min(start + window, len(lines))
+        block = "\n".join(lines[start:end])
+        if block.strip():
+            out.append(
+                CodeChunk(
+                    file_path=file_path,
+                    language=language,
+                    symbol_name="",
+                    symbol_type="block",
+                    start_line=start + 1,
+                    end_line=end,
+                    content=block,
+                    content_hash=_hash(block),
+                )
+            )
+        if end >= len(lines):
+            break
+    return out

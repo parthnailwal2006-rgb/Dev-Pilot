@@ -1,0 +1,269 @@
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.gateway.rate_limiter import HierarchicalRateLimiter
+from app.gateway.registry import ModelSpec, build_chat_registry, select_candidates
+
+
+def _make_fake_pool(fetchone_result=None):
+    cur = MagicMock()
+    cur.execute = AsyncMock()
+    cur.fetchone = AsyncMock(return_value=fetchone_result)
+    cur.__aenter__ = AsyncMock(return_value=cur)
+    cur.__aexit__ = AsyncMock(return_value=None)
+
+    conn = MagicMock()
+    conn.cursor = MagicMock(return_value=cur)
+    conn.__aenter__ = AsyncMock(return_value=conn)
+    conn.__aexit__ = AsyncMock(return_value=None)
+
+    pool = MagicMock()
+    pool.connection = MagicMock(return_value=conn)
+    return pool, cur
+
+
+def test_build_chat_registry_and_select_candidates():
+    with (
+        patch("app.gateway.registry.settings.groq_api_key", "gsk_test"),
+        patch("app.gateway.registry.settings.nvidia_api_key", "nvapi-test"),
+    ):
+        registry = build_chat_registry()
+        assert len(registry) == 5
+        assert registry[0].provider == "groq"
+
+        code_candidates = select_candidates("code", {"tool_calling", "structured_output"})
+        assert code_candidates[0].role_tier == "code"
+        assert code_candidates[0].provider == "nvidia"
+
+        impossible = select_candidates("fast", {"nonexistent_capability"})
+        assert impossible == []
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_per_model_and_account_caps():
+    limiter = HierarchicalRateLimiter()
+    m1 = ModelSpec(
+        provider="nvidia",
+        model_id="model-1",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="nvidia_default",
+        account_rpm_limit=40,
+        model_rpm_limit=13,
+        priority=21,
+    )
+    m2 = ModelSpec(
+        provider="nvidia",
+        model_id="model-2",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="nvidia_default",
+        account_rpm_limit=40,
+        model_rpm_limit=13,
+        priority=22,
+    )
+    m3 = ModelSpec(
+        provider="nvidia",
+        model_id="model-3",
+        role_tier="code",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="nvidia_default",
+        account_rpm_limit=40,
+        model_rpm_limit=13,
+        priority=23,
+    )
+    m4 = ModelSpec(
+        provider="nvidia",
+        model_id="model-4",
+        role_tier="code",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="nvidia_default",
+        account_rpm_limit=40,
+        model_rpm_limit=13,
+        priority=24,
+    )
+
+    # First 13 calls on m1 succeed; calls 14 and 15 fail per-model cap
+    for _ in range(13):
+        assert await limiter.can_attempt(m1) is True
+    assert await limiter.can_attempt(m1) is False
+    assert await limiter.can_attempt(m1) is False
+
+    # m2 still succeeds up to 13 calls (total 26)
+    for _ in range(13):
+        assert await limiter.can_attempt(m2) is True
+    assert await limiter.can_attempt(m2) is False
+
+    # m3 succeeds up to 13 calls (total 39)
+    for _ in range(13):
+        assert await limiter.can_attempt(m3) is True
+
+    # m4 succeeds once (total 40 = account cap), then fails account cap
+    assert await limiter.can_attempt(m4) is True
+    assert await limiter.can_attempt(m4) is False
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_cooldown_blocks_attempt():
+    limiter = HierarchicalRateLimiter()
+    spec = ModelSpec(
+        provider="groq",
+        model_id="llama-3.1-8b-instant",
+        role_tier="fast",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="groq_default",
+        account_rpm_limit=30,
+        model_rpm_limit=30,
+        priority=10,
+    )
+    await limiter.mark_cooldown(spec, 30.0)
+    assert await limiter.can_attempt(spec) is False
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_daily_quota_persistence():
+    limiter = HierarchicalRateLimiter()
+    spec = ModelSpec(
+        provider="groq",
+        model_id="llama-3.3-70b-versatile",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="groq_default",
+        account_rpm_limit=30,
+        model_rpm_limit=30,
+        priority=10,
+    )
+
+    future = datetime.now(UTC) + timedelta(hours=2)
+    pool, cur = _make_fake_pool(fetchone_result=(future,))
+    with patch("app.gateway.rate_limiter.get_pool", return_value=pool):
+        assert await limiter.is_daily_exhausted(spec) is True
+        await limiter.mark_daily_exhausted(spec, future)
+        await limiter.record_usage(spec, tokens=123)
+
+    assert cur.execute.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_gateway_429_falls_back_to_nvidia_without_sleeping():
+    from app.gateway import gateway
+
+    groq_spec = ModelSpec(
+        provider="groq",
+        model_id="llama-3.3-70b-versatile",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling", "structured_output"}),
+        account_group="groq_default",
+        account_rpm_limit=30,
+        model_rpm_limit=30,
+        priority=10,
+    )
+    nvidia_spec = ModelSpec(
+        provider="nvidia",
+        model_id="meta/llama-3.1-70b-instruct",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling", "structured_output"}),
+        account_group="nvidia_default",
+        account_rpm_limit=40,
+        model_rpm_limit=13,
+        priority=21,
+    )
+
+    class RateLimitErr(Exception):
+        status_code = 429
+
+    groq_client = MagicMock()
+    groq_client.ainvoke = AsyncMock(side_effect=RateLimitErr("429 Too Many Requests"))
+
+    nvidia_resp = MagicMock()
+    nvidia_resp.usage_metadata = {"total_tokens": 42}
+    nvidia_client = MagicMock()
+    nvidia_client.ainvoke = AsyncMock(return_value=nvidia_resp)
+
+    limiter = HierarchicalRateLimiter()
+    limiter.is_daily_exhausted = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    limiter.record_usage = AsyncMock()  # type: ignore[method-assign]
+
+    sleep_mock = AsyncMock()
+    with (
+        patch("app.gateway.gateway.select_candidates", return_value=[groq_spec, nvidia_spec]),
+        patch("app.gateway.gateway.rate_limiter", limiter),
+        patch("app.gateway.gateway._build_client", side_effect=[groq_client, nvidia_client]),
+        patch("app.gateway.gateway.asyncio.sleep", sleep_mock),
+    ):
+        result, meta = await gateway.invoke_chat(["hello"], role_tier="reasoning")
+
+    assert result is nvidia_resp
+    assert meta == {"provider": "nvidia", "model": "meta/llama-3.1-70b-instruct", "retry_count": 0}
+    sleep_mock.assert_not_awaited()
+    limiter.record_usage.assert_awaited_once_with(nvidia_spec, tokens=42)
+
+
+@pytest.mark.asyncio
+async def test_gateway_401_fails_fast_without_retry():
+    from app.core.errors import AppError
+    from app.gateway import gateway
+
+    groq_spec = ModelSpec(
+        provider="groq",
+        model_id="llama-3.3-70b-versatile",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="groq_default",
+        account_rpm_limit=30,
+        model_rpm_limit=30,
+        priority=10,
+    )
+
+    class AuthErr(Exception):
+        status_code = 401
+
+    client = MagicMock()
+    client.ainvoke = AsyncMock(side_effect=AuthErr("invalid api key"))
+
+    limiter = HierarchicalRateLimiter()
+    limiter.is_daily_exhausted = AsyncMock(return_value=False)  # type: ignore[method-assign]
+
+    with (
+        patch("app.gateway.gateway.select_candidates", return_value=[groq_spec]),
+        patch("app.gateway.gateway.rate_limiter", limiter),
+        patch("app.gateway.gateway._build_client", return_value=client),
+        pytest.raises(AppError) as exc_info,
+    ):
+        await gateway.invoke_chat(["hello"])
+
+    assert exc_info.value.code == "LLM_NON_RETRYABLE"
+    assert exc_info.value.status_code == 502
+    assert client.ainvoke.await_count == 1
+
+
+def test_gateway_error_classification_word_boundary():
+    from app.gateway.gateway import _classify_error
+
+    kind, _ = _classify_error(Exception("upstream error near max_tokens 4000"))
+    assert kind == "transient"
+
+
+@pytest.mark.asyncio
+async def test_gateway_embed_texts_empty_and_success():
+    from app.gateway import gateway
+
+    assert await gateway.embed_texts([]) == []
+
+    fake_embedder = MagicMock()
+    fake_embedder.aembed_documents = AsyncMock(return_value=[[0.1, 0.2]])
+    limiter = HierarchicalRateLimiter()
+    limiter.is_daily_exhausted = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    limiter.record_usage = AsyncMock()  # type: ignore[method-assign]
+
+    with (
+        patch("app.gateway.gateway.settings.gemini_api_key", "AIza-test"),
+        patch("app.gateway.gateway.GoogleGenerativeAIEmbeddings", return_value=fake_embedder),
+        patch("app.gateway.gateway.rate_limiter", limiter),
+    ):
+        vectors = await gateway.embed_texts(["hello"])
+
+    assert vectors == [[0.1, 0.2]]
+    limiter.record_usage.assert_awaited_once()

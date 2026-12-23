@@ -1,0 +1,31 @@
+%% DevPilot AI — Hybrid AST-Aware RAG Pipeline (Planned — ADR-003)
+%% Note: Planned architecture; implementation has not started yet.
+flowchart TB
+    subgraph IDX["Indexing Pipeline (Incremental & AST-Aware)"]
+        direction LR
+        I1["GitHub MCP (Read-Only)<br/>Fetch commit SHA & file tree"] --> I2["File Filtering<br/>Skip binaries, node_modules,<br/>lockfiles, build artifacts"]
+        I2 --> I3["tree-sitter AST Parsing<br/>Python, JS/JSX, TS, SQL<br/>(+ line-based fallback)"]
+        I3 --> I4["Metadata Extraction<br/>repo_id, commit_sha, file_path,<br/>symbol_name, symbol_type,<br/>imports, start_line..end_line"]
+        I4 --> I5{"content_hash Check<br/>Unchanged in Neon?"}
+        I5 -- "Unchanged" --> I_SKIP["Reuse Existing Embedding<br/>(Save Free-Tier Quota)"]
+        I5 -- "New / Changed" --> I6["Gemini Embeddings<br/>(via LLM Gateway)"]
+        I6 --> I7["Neon code_chunks<br/>pgvector HNSW (cosine) +<br/>tsvector GIN (generated)"]
+        I_SKIP --> I7
+    end
+
+    subgraph RET["Retrieval Pipeline (Exact-First + Hybrid RRF)"]
+        direction LR
+        R1["Query from<br/>codebase_node / User"] --> R2["Query Processing<br/>Detect symbol/path vs.<br/>conceptual query"]
+        R2 --> R3A["Exact SQL Lookup<br/>repo_id + symbol_name / file_path"]
+        R2 --> R3B["Query Embedding<br/>(Gemini via Gateway)"]
+        R2 --> R3C["Postgres FTS<br/>tsvector GIN Match"]
+        R3B --> R4["pgvector HNSW<br/>Cosine Similarity<br/>(Filter: repo_id, commit_sha)"]
+        R3C --> R4
+        R3A --> R5["Reciprocal Rank Fusion (RRF)<br/>Merge & Deduplicate Chunks"]
+        R4 --> R5
+        R5 --> R6["Context Assembly<br/>+ Source Citations<br/>(file_path:start_line-end_line)"]
+        R6 --> R7["Shared LangGraph State<br/>retrieved_chunk_ids + summary<br/>(Bug & Review Nodes)"]
+    end
+
+    I7 -.->|"Indexed Storage<br/>(Single Neon DB)"| R3A
+    I7 -.->|"Vector + FTS Indexes"| R4

@@ -1,0 +1,98 @@
+import asyncio
+import time
+from collections import deque
+from datetime import UTC, datetime
+
+from app.db.pool import get_pool
+from app.gateway.registry import ModelSpec
+
+
+class HierarchicalRateLimiter:
+    """In-process RPM sliding windows (account + model) + Neon daily quota tracking (ADR-001, ADR-004)."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._account_hits: dict[str, deque[float]] = {}
+        self._model_hits: dict[str, deque[float]] = {}
+        self._cooldown_until: dict[str, float] = {}
+
+    def _model_key(self, spec: ModelSpec) -> str:
+        return f"{spec.provider}:{spec.model_id}"
+
+    def _prune(self, dq: deque[float], now: float, window: float = 60.0) -> None:
+        while dq and now - dq[0] >= window:
+            dq.popleft()
+
+    async def mark_cooldown(self, spec: ModelSpec, seconds: float) -> None:
+        """Place a specific model into cooldown for at least `seconds`."""
+        async with self._lock:
+            self._cooldown_until[self._model_key(spec)] = max(
+                self._cooldown_until.get(self._model_key(spec), 0.0),
+                time.monotonic() + seconds,
+            )
+
+    async def can_attempt(self, spec: ModelSpec) -> bool:
+        """Reserve an RPM slot if not cooling and within account + per-model limits.
+
+        Timestamps are intentionally retained on downstream network/API failures (fail-closed)
+        because ambiguous errors like timeouts may still have counted against provider RPM.
+        """
+        now = time.monotonic()
+        mkey = self._model_key(spec)
+        async with self._lock:
+            if self._cooldown_until.get(mkey, 0.0) > now:
+                return False
+            acc_q = self._account_hits.setdefault(spec.account_group, deque())
+            mod_q = self._model_hits.setdefault(mkey, deque())
+            self._prune(acc_q, now)
+            self._prune(mod_q, now)
+            if len(acc_q) >= spec.account_rpm_limit or len(mod_q) >= spec.model_rpm_limit:
+                return False
+            acc_q.append(now)
+            mod_q.append(now)
+            return True
+
+    async def is_daily_exhausted(self, spec: ModelSpec) -> bool:
+        """Return True if the model has an active daily exhaustion marker in Neon."""
+        async with get_pool().connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT exhausted_until FROM quota_usage
+                    WHERE provider = %s AND model_id = %s AND usage_date = (NOW() AT TIME ZONE 'UTC')::date;
+                    """,
+                    (spec.provider, spec.model_id),
+                )
+                row = await cur.fetchone()
+        if not row or row[0] is None:
+            return False
+        return row[0] > datetime.now(UTC)
+
+    async def mark_daily_exhausted(self, spec: ModelSpec, until: datetime) -> None:
+        """Persist daily quota exhaustion timestamp in Neon."""
+        async with get_pool().connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    INSERT INTO quota_usage (provider, model_id, usage_date, exhausted_until)
+                    VALUES (%s, %s, (NOW() AT TIME ZONE 'UTC')::date, %s)
+                    ON CONFLICT (provider, model_id, usage_date) DO UPDATE
+                    SET exhausted_until = EXCLUDED.exhausted_until;
+                    """,
+                    (spec.provider, spec.model_id, until),
+                )
+
+    async def record_usage(self, spec: ModelSpec, tokens: int) -> None:
+        """Increment daily request and token counters in Neon."""
+        async with get_pool().connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    INSERT INTO quota_usage (provider, model_id, usage_date, requests_used, tokens_used)
+                    VALUES (%s, %s, (NOW() AT TIME ZONE 'UTC')::date, 1, %s)
+                    ON CONFLICT (provider, model_id, usage_date) DO UPDATE SET
+                        requests_used = quota_usage.requests_used + 1,
+                        tokens_used = quota_usage.tokens_used + EXCLUDED.tokens_used;
+                    """,
+                    (spec.provider, spec.model_id, max(tokens, 0)),
+                )
+
+
+rate_limiter = HierarchicalRateLimiter()

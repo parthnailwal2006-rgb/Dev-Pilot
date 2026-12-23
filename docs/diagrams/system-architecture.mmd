@@ -1,0 +1,75 @@
+%% DevPilot AI — High-Level System Architecture (Planned — ADR-001 through ADR-006)
+%% Status: Architecture Accepted | Implementation: Not Started
+flowchart TB
+    subgraph TB_USER["User Boundary (Browser)"]
+        U["Owner Browser<br/>Allowlisted GitHub Account"]
+    end
+
+    subgraph TB_VERCEL["Deployment Boundary: Vercel (Public Edge)"]
+        FE["Frontend SPA<br/>React 18 + Vite 6 + JS<br/>No secrets / VITE_* public only"]
+    end
+
+    subgraph TB_RENDER["Deployment Boundary: Render (Single FastAPI Instance)"]
+        BE_API["FastAPI REST API<br/>OAuth / Repos / Runs / Approvals"]
+        BE_WS["WebSocket Hub (In-Memory Map)<br/>/ws/ui & /ws/runner"]
+        BE_LG["LangGraph Orchestrator<br/>StateGraph + Testing Subgraph"]
+        BE_RAG["Hybrid RAG Service<br/>tree-sitter AST + RRF Retriever"]
+        BE_GW["Centralized LLM Gateway<br/>2-Level Token Buckets + Fallback"]
+        BE_MCP["GitHub MCP Adapter<br/>Read-Only | Write-Gated"]
+    end
+
+    subgraph TB_NEON["Data Boundary: Neon PostgreSQL (SSL Required, No Redis)"]
+        DB_APP["App Tables<br/>users, repos, runs, approvals,<br/>execution_jobs, quota_usage, runner_state"]
+        DB_CHK["AsyncPostgresSaver<br/>Checkpoints (thread_id)"]
+        DB_STR["AsyncPostgresStore<br/>Long-Term Memory (namespaces)"]
+        DB_RAG["code_chunks<br/>pgvector HNSW + tsvector GIN"]
+    end
+
+    subgraph TB_EXT["External Cloud Services"]
+        GH["GitHub API / OAuth"]
+        GROQ["Groq API (Primary Agents)<br/>~30 RPM account cap"]
+        NV["NVIDIA API (Primary Agents)<br/>~40 RPM account cap"]
+        GEM["Gemini API<br/>Embeddings + Optional Fallback"]
+        LS["LangSmith<br/>Tracing & Eval (Backend Only)"]
+    end
+
+    subgraph TB_LOCAL["Local Trust Boundary: Windows 11 Laptop"]
+        LR["Local Execution Agent<br/>Outbound WSS + Heartbeat (15s)<br/>Allowlisted Registry + realpath"]
+        subgraph TB_DOCKER["Isolated Sandbox (Docker Desktop)"]
+            DK["Pinned Containers<br/>--network none | non-root 1000:1000<br/>--read-only rootfs | --cap-drop ALL<br/>CPU 1.0 | RAM 512m/1g | 120s max"]
+        end
+    end
+
+    %% Synchronous HTTPS / REST
+    U -->|"HTTPS"| FE
+    FE -->|"HTTPS REST + HttpOnly Cookie<br/>(Sync)"| BE_API
+    FE <-->|"WSS /ws/ui<br/>Live Status & Logs (Async)"| BE_WS
+
+    %% Internal Backend Wiring
+    BE_API --> BE_LG
+    BE_API --> BE_RAG
+    BE_API <--> BE_WS
+    BE_LG --> BE_RAG
+    BE_LG --> BE_GW
+    BE_LG --> BE_MCP
+    BE_RAG --> BE_GW
+
+    %% Database SSL Operations
+    BE_API <-->|"SSL / psycopg pool<br/>SQL CRUD + SKIP LOCKED"| DB_APP
+    BE_LG <-->|"SSL / Checkpoints"| DB_CHK
+    BE_LG <-->|"SSL / Namespaced Store"| DB_STR
+    BE_RAG <-->|"SSL / Vector + FTS + SQL"| DB_RAG
+    BE_GW <-->|"SSL / Daily RPD/TPD"| DB_APP
+
+    %% External API Calls
+    BE_API <-->|"HTTPS OAuth"| GH
+    BE_MCP <-->|"HTTPS Read / Write-Gated PR"| GH
+    BE_GW -->|"HTTPS API"| GROQ
+    BE_GW -->|"HTTPS API"| NV
+    BE_GW -->|"HTTPS Embed / Fallback"| GEM
+    BE_LG -.->|"Async Traces (No Secrets)"| LS
+
+    %% Outbound Local Runner Bridge
+    LR -->|"Outbound WSS /ws/runner<br/>RUNNER_AUTH_TOKEN (Async)"| BE_WS
+    LR -->|"HTTPS POST /claim & /result<br/>(Sync, Idempotent)"| BE_API
+    LR -->|"Exec Array (No bash -c)<br/>Read-Only Workspace"| DK
