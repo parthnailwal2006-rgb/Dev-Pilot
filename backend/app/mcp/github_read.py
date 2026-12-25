@@ -181,6 +181,28 @@ async def list_user_repos(
     return repos
 
 
+def _validate_repo_full_name(full_name: str) -> str:
+    """Ensure repository identifier is strictly 'owner/repo' with no traversal segments."""
+    cleaned = full_name.strip()
+    parts = cleaned.split("/")
+    if (
+        len(parts) != 2
+        or any(not p or p in {".", ".."} or any(ch.isspace() for ch in p) or "\\" in p for p in parts)
+    ):
+        raise AppError("INVALID_REPO", "Repository name must be in 'owner/repo' format.", 400)
+    return f"{parts[0]}/{parts[1]}"
+
+
+def _validate_repo_file_path(path: str) -> str:
+    """Reject traversal, absolute, backslash, or empty paths before constructing GitHub API URLs."""
+    if not path or path.startswith(("/", "\\")) or "\\" in path or "\x00" in path or "//" in path:
+        raise AppError("INVALID_FILE_PATH", f"Invalid repository file path '{path}'.", 400)
+    parts = path.split("/")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise AppError("INVALID_FILE_PATH", f"Path traversal is forbidden in '{path}'.", 400)
+    return path
+
+
 async def get_branch_head_sha(
     token: str,
     full_name: str,
@@ -188,8 +210,9 @@ async def get_branch_head_sha(
     client: httpx.AsyncClient | None = None,
 ) -> str:
     """Resolve the HEAD commit SHA for a repository branch."""
+    safe_repo = _validate_repo_full_name(full_name)
     encoded_branch = quote(branch, safe="/")
-    url = f"{GITHUB_API}/repos/{full_name}/git/ref/heads/{encoded_branch}"
+    url = f"{GITHUB_API}/repos/{safe_repo}/git/ref/heads/{encoded_branch}"
     async with _use_client(client) as active_client:
         resp = await _github_get(active_client, url, token, f"resolving branch '{branch}'")
     try:
@@ -206,7 +229,8 @@ async def get_repo_tree(
     client: httpx.AsyncClient | None = None,
 ) -> GitHubTreeResponse:
     """Fetch the recursive Git tree for a commit SHA, preserving truncation status."""
-    url = f"{GITHUB_API}/repos/{full_name}/git/trees/{quote(sha, safe='')}"
+    safe_repo = _validate_repo_full_name(full_name)
+    url = f"{GITHUB_API}/repos/{safe_repo}/git/trees/{quote(sha, safe='')}"
     async with _use_client(client) as active_client:
         resp = await _github_get(active_client, url, token, "fetching repository tree", params={"recursive": "1"})
     try:
@@ -214,7 +238,7 @@ async def get_repo_tree(
     except (ValueError, ValidationError) as exc:
         raise AppError("GITHUB_INVALID_RESPONSE", "Malformed repository tree response from GitHub.", 502) from exc
     if parsed.truncated:
-        logger.warning("GitHub tree truncated for repo=%s sha=%s", full_name, sha)
+        logger.warning("GitHub tree truncated for repo=%s sha=%s", safe_repo, sha)
     return parsed
 
 
@@ -226,7 +250,9 @@ async def get_file_content(
     client: httpx.AsyncClient | None = None,
 ) -> str:
     """Fetch and strictly UTF-8-decode a single file's content from GitHub."""
-    url = f"{GITHUB_API}/repos/{full_name}/contents/{quote(path, safe='/')}"
+    safe_repo = _validate_repo_full_name(full_name)
+    safe_path = _validate_repo_file_path(path)
+    url = f"{GITHUB_API}/repos/{safe_repo}/contents/{quote(safe_path, safe='/')}"
     async with _use_client(client) as active_client:
         resp = await _github_get(active_client, url, token, f"reading '{path}'", params={"ref": ref})
     try:

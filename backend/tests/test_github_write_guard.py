@@ -242,3 +242,50 @@ def test_sanitize_memory_text_strips_escape_tags() -> None:
     assert "</untrusted_repo_memory>" not in cleaned
     assert "<untrusted_repo_memory>" not in cleaned
     assert "\x00" not in cleaned
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "",
+        "   ",
+        "../outside.py",
+        "src/../../escape.py",
+        "/etc/passwd",
+        "C:\\Windows\\win.ini",
+        "src\\file.py",
+        ".git/config",
+        ".GIT/hooks/pre-commit",
+        "src//dup.py",
+        "src/file.py\x00.txt",
+        " trailing/space.py",
+    ],
+)
+async def test_github_write_rejects_unsafe_commit_paths(bad_path: str) -> None:
+    with pytest.raises(AppError) as exc1:
+        await github_write.create_or_replace_pending_approval(
+            run_id=str(uuid4()),
+            user_id=str(uuid4()),
+            proposed_branch="devpilot/fix",
+            proposed_pr_title="Fix",
+            proposed_patch_diff="--- a/x\n+++ b/x",
+            files_to_commit={bad_path: "x = 1"},
+        )
+    assert exc1.value.code == "INVALID_FILE_PATH"
+    assert exc1.value.status_code == 400
+
+    with pytest.raises(AppError) as exc2:
+        await github_write.create_branch_commit_and_pr(
+            run_id=str(uuid4()),
+            user_id=str(uuid4()),
+            token="ghp_test",
+            full_name="owner/repo",
+            base_branch="main",
+            new_branch="devpilot/fix",
+            pr_title="Title",
+            pr_body="Body",
+            files_to_commit={bad_path: "x = 1"},
+        )
+    assert exc2.value.code == "INVALID_FILE_PATH"
+    assert exc2.value.status_code == 400

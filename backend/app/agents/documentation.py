@@ -7,6 +7,12 @@ from app.gateway.gateway import invoke_chat
 
 
 async def documentation_node(state: dict[str, Any]) -> dict[str, Any]:
+    context = str(state.get("retrieved_context_summary") or "")
+    limitations: list[str] = []
+    if len(context) > 4000:
+        limitations.append(
+            f"Documentation agent truncated code context from {len(context)} to 4000 characters."
+        )
     messages = [
         SystemMessage(
             content=(
@@ -15,18 +21,25 @@ async def documentation_node(state: dict[str, Any]) -> dict[str, Any]:
             )
         ),
         HumanMessage(
-            content=f"Request: {state['user_request']}\n\nSummary:\n{str(state.get('retrieved_context_summary') or '')[:4000]}"
+            content=f"Request: {state.get('user_request', '')}\n\nSummary:\n{context[:4000]}"
         ),
     ]
     patch, _ = await invoke_chat(messages, role_tier="fast", schema=PatchOutput)
     diff = (patch.unified_diff or "").strip()
     if not diff:
         status = "no_changes" if patch.status != "generation_failed" else "generation_failed"
-        return {"doc_patch_diff": "", "doc_patch_status": status}
+        out: dict[str, Any] = {"doc_patch_diff": "", "doc_patch_status": status}
+        if limitations:
+            out["execution_limitations"] = limitations
+        return out
     if "--- " not in diff or "+++ " not in diff:
+        limitations.append("Documentation agent returned invalid diff format; patch discarded.")
         return {
             "doc_patch_diff": "",
             "doc_patch_status": "generation_failed",
-            "execution_limitations": ["Documentation agent returned invalid diff format; patch discarded."],
+            "execution_limitations": limitations,
         }
-    return {"doc_patch_diff": diff, "doc_patch_status": "patch_generated"}
+    out = {"doc_patch_diff": diff, "doc_patch_status": "patch_generated"}
+    if limitations:
+        out["execution_limitations"] = limitations
+    return out

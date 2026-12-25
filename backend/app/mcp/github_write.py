@@ -1,7 +1,9 @@
 import hashlib
 import json
 import os
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import PureWindowsPath
 from typing import Any
 
 from mcp import ClientSession, types
@@ -16,6 +18,25 @@ DEFAULT_GITHUB_MCP_URL = "https://api.githubcopilot.com/mcp/"
 REQUIRED_WRITE_MCP_TOOLS = ("create_branch", "push_files", "create_pull_request")
 WRITE_MCP_TOOLS = ",".join(REQUIRED_WRITE_MCP_TOOLS)
 DEFAULT_APPROVAL_TTL_HOURS = 24
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _validate_commit_paths(files_to_commit: dict[str, str]) -> None:
+    """Reject unsafe, traversal, absolute, Windows-style, or .git paths before hashing or pushing."""
+    for raw_path in files_to_commit:
+        if not isinstance(raw_path, str) or not raw_path or raw_path != raw_path.strip():
+            raise AppError("INVALID_FILE_PATH", "Commit file paths must be non-empty trimmed strings.", 400)
+        if _CONTROL_CHAR_RE.search(raw_path) or "\\" in raw_path:
+            raise AppError("INVALID_FILE_PATH", f"Unsafe characters in commit path '{raw_path}'.", 400)
+        if raw_path.startswith("/") or raw_path.endswith("/") or "//" in raw_path:
+            raise AppError("INVALID_FILE_PATH", f"Invalid commit path format '{raw_path}'.", 400)
+        if PureWindowsPath(raw_path).drive:
+            raise AppError("INVALID_FILE_PATH", f"Absolute drive path is forbidden: '{raw_path}'.", 400)
+        parts = raw_path.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            raise AppError("INVALID_FILE_PATH", f"Path traversal is forbidden in commit path '{raw_path}'.", 400)
+        if parts[0].lower() == ".git":
+            raise AppError("INVALID_FILE_PATH", f"Direct writes to '.git' are forbidden: '{raw_path}'.", 400)
 
 
 def compute_changeset_digest(files_to_commit: dict[str, str]) -> str:
@@ -49,6 +70,7 @@ async def create_or_replace_pending_approval(
     """Persist a pending approval bound to the run owner, canonical GitHub repo ID, and change digest."""
     if not files_to_commit:
         raise AppError("EMPTY_COMMIT", "At least one file is required to create an approval request.", 400)
+    _validate_commit_paths(files_to_commit)
     if expires_in_hours < 1:
         raise ValueError("expires_in_hours must be at least 1.")
 
@@ -423,6 +445,7 @@ async def create_branch_commit_and_pr(
         raise AppError("PROTECTED_BRANCH", "Direct writes to protected/default branches are forbidden.", 400)
     if not files_to_commit:
         raise AppError("EMPTY_COMMIT", "At least one file is required to open a PR.", 400)
+    _validate_commit_paths(files_to_commit)
 
     mcp_url = os.getenv("GITHUB_MCP_URL", DEFAULT_GITHUB_MCP_URL).strip()
     if not mcp_url.startswith("https://"):

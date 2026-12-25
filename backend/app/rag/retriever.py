@@ -1,7 +1,12 @@
+import logging
+
 from app.core.config import settings
+from app.core.errors import AppError
 from app.db.pool import get_pool
 from app.gateway.gateway import embed_texts
 from app.rag.indexer import validate_and_format_vector
+
+logger = logging.getLogger("devpilot.rag.retriever")
 
 MAX_TOP_K = 50
 RRF_K = 60.0
@@ -29,8 +34,13 @@ async def hybrid_search(
 
     vec_str: str | None = None
     if has_query:
-        vec = (await embed_texts([query]))[0]
-        vec_str = validate_and_format_vector(vec)
+        try:
+            vectors = await embed_texts([query])
+            if not vectors:
+                raise ValueError("Embedding provider returned an empty vector list.")
+            vec_str = validate_and_format_vector(vectors[0])
+        except (AppError, ValueError, IndexError) as exc:
+            logger.warning("Falling back to symbol/lexical search (embedding unavailable): %s", exc)
     embedding_model = settings.gemini_embedding_model.removeprefix("models/")
 
     results: dict[str, dict] = {}
@@ -78,7 +88,7 @@ async def hybrid_search(
                 )
                 add_rank(await cur.fetchall(), weight=SYMBOL_WEIGHT, strategy="symbol")
 
-            if has_query and vec_str is not None:
+            if has_query:
                 await cur.execute(
                     """
                     WITH q AS (SELECT plainto_tsquery('english', %s) AS tsq)
@@ -96,21 +106,22 @@ async def hybrid_search(
                 )
                 add_rank(await cur.fetchall(), weight=LEXICAL_WEIGHT, strategy="lexical")
 
-                await cur.execute(
-                    """
-                    SELECT c.id, c.file_path, c.language, c.symbol_name, c.start_line, c.end_line, c.content
-                    FROM code_chunks c
-                    JOIN repositories r ON r.id = c.repo_id
-                    WHERE c.repo_id = %s
-                      AND (r.active_generation_id IS NULL OR c.generation_id = r.active_generation_id)
-                      AND c.embedding IS NOT NULL
-                      AND c.embedding_model = %s
-                    ORDER BY c.embedding <=> %s::vector ASC, c.id ASC
-                    LIMIT %s;
-                    """,
-                    (repo_id, embedding_model, vec_str, top_k),
-                )
-                add_rank(await cur.fetchall(), weight=SEMANTIC_WEIGHT, strategy="semantic")
+                if vec_str is not None:
+                    await cur.execute(
+                        """
+                        SELECT c.id, c.file_path, c.language, c.symbol_name, c.start_line, c.end_line, c.content
+                        FROM code_chunks c
+                        JOIN repositories r ON r.id = c.repo_id
+                        WHERE c.repo_id = %s
+                          AND (r.active_generation_id IS NULL OR c.generation_id = r.active_generation_id)
+                          AND c.embedding IS NOT NULL
+                          AND c.embedding_model = %s
+                        ORDER BY c.embedding <=> %s::vector ASC, c.id ASC
+                        LIMIT %s;
+                        """,
+                        (repo_id, embedding_model, vec_str, top_k),
+                    )
+                    add_rank(await cur.fetchall(), weight=SEMANTIC_WEIGHT, strategy="semantic")
 
     ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:top_k]
     return [{**results[cid], "rrf_score": round(score, 5)} for cid, score in ranked]

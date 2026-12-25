@@ -201,3 +201,75 @@ async def test_patch_nodes_distinguish_no_changes_vs_generation_failed(
     )
     assert doc_res["doc_patch_status"] == "no_changes"
     assert doc_res["doc_patch_diff"] == ""
+
+
+@pytest.mark.asyncio
+async def test_plan_task_node_does_not_emit_duplicate_system_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_messages: list = []
+
+    async def fake_invoke(messages: list, **_kwargs: object) -> tuple[TaskPlanOutput, dict]:
+        captured_messages.extend(messages)
+        return (
+            TaskPlanOutput(
+                summary="Done",
+                subtasks=[Subtask(step="1", description="Proceed")],
+                needs_docs=False,
+                search_query=None,
+            ),
+            {"provider": "groq", "model": "mock"},
+        )
+
+    monkeypatch.setattr(manager, "invoke_chat", fake_invoke)
+    monkeypatch.setattr(manager, "get_store", lambda: SimpleNamespace(asearch=AsyncMock(return_value=[])))
+
+    await manager.plan_task_node(
+        {
+            "user_request": "Review code",
+            "messages": [
+                SystemMessage(content="Old system prompt from prior turn"),
+                HumanMessage(content="Earlier question"),
+            ],
+        }
+    )
+    system_msgs = [m for m in captured_messages if isinstance(m, SystemMessage)]
+    assert len(system_msgs) == 1
+    assert isinstance(captured_messages[0], SystemMessage)
+
+
+@pytest.mark.asyncio
+async def test_patch_nodes_report_truncation_in_execution_limitations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    valid_diff = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2"
+    monkeypatch.setattr(
+        fix_generator,
+        "invoke_chat",
+        AsyncMock(return_value=(PatchOutput(status="patch_generated", unified_diff=valid_diff), {})),
+    )
+    many_findings = [{"severity": "high", "title": f"Bug {i}"} for i in range(12)]
+    fix_res = await fix_generator.fix_generator_node(
+        {
+            "user_request": "Fix all bugs",
+            "retrieved_context_summary": "a" * 6500,
+            "findings": many_findings,
+        }
+    )
+    assert fix_res["proposed_patch_status"] == "patch_generated"
+    assert any("10 of 12" in note for note in fix_res["execution_limitations"])
+    assert any("6500 to 6000" in note for note in fix_res["execution_limitations"])
+
+    monkeypatch.setattr(
+        documentation,
+        "invoke_chat",
+        AsyncMock(return_value=(PatchOutput(status="no_changes", unified_diff=""), {})),
+    )
+    doc_res = await documentation.documentation_node(
+        {
+            "user_request": "Update docs",
+            "retrieved_context_summary": "b" * 4500,
+        }
+    )
+    assert doc_res["doc_patch_status"] == "no_changes"
+    assert any("4500 to 4000" in note for note in doc_res["execution_limitations"])

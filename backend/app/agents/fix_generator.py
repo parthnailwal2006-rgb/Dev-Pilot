@@ -22,6 +22,16 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
     if not context or not actionable:
         return {"proposed_patch_diff": "", "proposed_patch_status": "no_changes"}
 
+    limitations: list[str] = []
+    if len(actionable) > 10:
+        limitations.append(
+            f"Fix generator evaluated the first 10 of {len(actionable)} actionable findings."
+        )
+    if len(context) > 6000:
+        limitations.append(
+            f"Fix generator truncated code context from {len(context)} to 6000 characters."
+        )
+
     findings_text = json.dumps(actionable[:10], indent=2)
     messages = [
         SystemMessage(
@@ -33,18 +43,25 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
             )
         ),
         HumanMessage(
-            content=f"Request: {state['user_request']}\n\nFindings:\n{findings_text}\n\nCode Context:\n{context[:6000]}"
+            content=f"Request: {state.get('user_request', '')}\n\nFindings:\n{findings_text}\n\nCode Context:\n{context[:6000]}"
         ),
     ]
     patch, _ = await invoke_chat(messages, role_tier="code", schema=PatchOutput)
     diff = (patch.unified_diff or "").strip()
     if not diff:
         status = "no_changes" if patch.status != "generation_failed" else "generation_failed"
-        return {"proposed_patch_diff": "", "proposed_patch_status": status}
+        out: dict[str, Any] = {"proposed_patch_diff": "", "proposed_patch_status": status}
+        if limitations:
+            out["execution_limitations"] = limitations
+        return out
     if "--- " not in diff or "+++ " not in diff:
+        limitations.append("Fix generator returned invalid diff format; patch discarded.")
         return {
             "proposed_patch_diff": "",
             "proposed_patch_status": "generation_failed",
-            "execution_limitations": ["Fix generator returned invalid diff format; patch discarded."],
+            "execution_limitations": limitations,
         }
-    return {"proposed_patch_diff": diff, "proposed_patch_status": "patch_generated"}
+    out = {"proposed_patch_diff": diff, "proposed_patch_status": "patch_generated"}
+    if limitations:
+        out["execution_limitations"] = limitations
+    return out

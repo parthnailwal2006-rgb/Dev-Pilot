@@ -204,3 +204,43 @@ async def test_hybrid_search_runs_symbol_lookup_when_query_is_blank():
     assert results[0]["symbol_rank"] == 1
     assert results[0]["lexical_rank"] is None
     assert results[0]["semantic_rank"] is None
+
+
+@pytest.mark.asyncio
+async def test_hybrid_search_falls_back_to_symbol_and_lexical_when_embedding_fails():
+    from app.core.errors import AppError
+
+    sym_row = ("chunk-sym", "auth.py", "python", "login", 1, 5, "def login(): pass")
+    lex_row = ("chunk-lex", "session.py", "python", "check_login", 10, 15, "def check_login(): pass")
+    pool, _ = _mock_pool(fetchall_side_effect=[[sym_row], [lex_row]])
+
+    with (
+        patch("app.rag.retriever.get_pool", return_value=pool),
+        patch(
+            "app.rag.retriever.embed_texts",
+            AsyncMock(side_effect=AppError("EMBEDDING_QUOTA_EXHAUSTED", "quota hit", 503)),
+        ),
+    ):
+        results = await hybrid_search("repo-1", "login flow", symbol_hint="login", top_k=5)
+
+    assert [r["id"] for r in results] == ["chunk-sym", "chunk-lex"]
+    assert results[0]["symbol_rank"] == 1
+    assert results[0]["semantic_rank"] is None
+    assert results[1]["lexical_rank"] == 1
+    assert results[1]["semantic_rank"] is None
+
+
+@pytest.mark.asyncio
+async def test_hybrid_search_handles_empty_embedding_list_gracefully():
+    lex_row = ("chunk-lex", "session.py", "python", "verify", 1, 5, "def verify(): pass")
+    pool, _ = _mock_pool(fetchall_side_effect=[[lex_row]])
+
+    with (
+        patch("app.rag.retriever.get_pool", return_value=pool),
+        patch("app.rag.retriever.embed_texts", AsyncMock(return_value=[])),
+    ):
+        results = await hybrid_search("repo-1", "verify", top_k=5)
+
+    assert [r["id"] for r in results] == ["chunk-lex"]
+    assert results[0]["lexical_rank"] == 1
+    assert results[0]["semantic_rank"] is None

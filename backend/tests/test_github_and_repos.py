@@ -200,3 +200,23 @@ def test_trigger_index_returns_202_and_409_on_conflict():
 
     bad_uuid_resp = client.post("/api/repos/not-a-uuid/index")
     assert bad_uuid_resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_github_read_rejects_repo_and_path_traversal_before_http_call() -> None:
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=AssertionError("HTTP call must not be made on invalid paths"))
+
+    for bad_repo in ("owner/repo/../../orgs/victim", "../victim/repo", "noslash", "a/b c"):
+        with pytest.raises(AppError) as exc:
+            await get_branch_head_sha("tok", bad_repo, "main", client=mock_client)
+        assert exc.value.code == "INVALID_REPO"
+        assert exc.value.status_code == 400
+
+    for bad_path in ("../../orgs/victim/repos", "/etc/passwd", "a\\b.py", "a//b.py", "a/./b.py", ""):
+        with pytest.raises(AppError) as exc:
+            await get_file_content("tok", "owner/repo", bad_path, "main", client=mock_client)
+        assert exc.value.code == "INVALID_FILE_PATH"
+        assert exc.value.status_code == 400
+
+    mock_client.get.assert_not_called()
