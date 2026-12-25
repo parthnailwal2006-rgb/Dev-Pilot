@@ -30,6 +30,22 @@ def _build_client(spec: ModelSpec, temperature: float = 0.0) -> Any:
         return ChatGroq(model=spec.model_id, api_key=api_key, temperature=temperature)
     if spec.provider == "nvidia":
         return ChatNVIDIA(model=spec.model_id, api_key=settings.nvidia_api_key, temperature=temperature)
+    if spec.provider == "openrouter":
+        try:
+            from langchain_openai import ChatOpenAI  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise AppError(
+                "OPENROUTER_DEP_MISSING",
+                "Install langchain-openai to enable OpenRouter fallback models.",
+                503,
+            ) from exc
+        api_key = SecretStr(settings.openrouter_api_key) if settings.openrouter_api_key else None
+        return ChatOpenAI(
+            model=spec.model_id,
+            api_key=api_key,
+            base_url="https://openrouter.ai/api/v1",
+            temperature=temperature,
+        )
     raise AppError("UNSUPPORTED_PROVIDER", f"Unsupported chat provider: {spec.provider}", 500)
 
 
@@ -49,9 +65,11 @@ def _classify_error(exc: Exception) -> tuple[str, float | None]:
     msg = str(exc).lower()
     if status_code in (401, 403) or re.search(r"\b401\b", msg) or "invalid api key" in msg or "unauthorized" in msg:
         return "non_retryable", None
+    if status_code == 402 or re.search(r"\b402\b", msg) or "insufficient credits" in msg or "negative balance" in msg:
+        return "daily_exhausted", None
     if status_code in (400, 404, 422) or re.search(r"\b400\b", msg) or "invalid model" in msg or "model not found" in msg:
         return "non_retryable", None
-    if "per day" in msg or "daily quota" in msg or "rpd" in msg or "tpd" in msg:
+    if "per day" in msg or "daily quota" in msg or re.search(r"\b(?:rpd|tpd)\b", msg):
         return "daily_exhausted", None
     if status_code == 429 or re.search(r"\b429\b", msg) or "rate limit" in msg or "too many requests" in msg:
         retry_after = None
@@ -81,10 +99,12 @@ async def invoke_chat(
     last_error: Exception | None = None
     for retry_idx in range(len(RETRY_DELAYS) + 1):
         tried_any = False
+        all_daily_exhausted = True
         for spec in candidates:
             if await rate_limiter.is_daily_exhausted(spec):
                 continue
             if not await rate_limiter.can_attempt(spec):
+                all_daily_exhausted = False
                 continue
             tried_any = True
             try:
@@ -96,6 +116,9 @@ async def invoke_chat(
             except Exception as exc:
                 last_error = exc
                 kind, retry_after = _classify_error(exc)
+                # OpenRouter deducts failed :free attempts from the shared 50 RPD quota
+                if spec.account_group == "openrouter_free":
+                    await rate_limiter.record_usage(spec, tokens=0)
                 logger.warning(
                     "Gateway error provider=%s model=%s kind=%s retry=%s",
                     spec.provider,
@@ -109,8 +132,13 @@ async def invoke_chat(
                     reset_at = (datetime.now(UTC) + timedelta(days=1)).replace(
                         hour=0, minute=0, second=0, microsecond=0
                     )
-                    await rate_limiter.mark_daily_exhausted(spec, reset_at)
+                    await rate_limiter.mark_daily_exhausted(
+                        spec,
+                        reset_at,
+                        account_wide=(spec.account_group == "openrouter_free"),
+                    )
                     continue
+                all_daily_exhausted = False
                 if kind == "rate_limit":
                     cooldown = (
                         retry_after
@@ -120,6 +148,13 @@ async def invoke_chat(
                     await rate_limiter.mark_cooldown(spec, cooldown + _jitter())
                     continue
                 await rate_limiter.mark_cooldown(spec, 5.0)
+
+        if all_daily_exhausted:
+            raise AppError(
+                "LLM_EXHAUSTED",
+                "All configured LLM providers have exhausted their daily quota.",
+                503,
+            ) from last_error
 
         if retry_idx < len(RETRY_DELAYS):
             wait_s = RETRY_DELAYS[retry_idx] + _jitter()

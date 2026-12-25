@@ -7,7 +7,7 @@ from app.core.config import settings
 class ModelSpec:
     """Immutable specification and quota limits for a configured LLM or embedding model."""
 
-    provider: str  # "groq" | "nvidia" | "gemini"
+    provider: str  # "groq" | "nvidia" | "openrouter" | "gemini"
     model_id: str
     role_tier: str  # "fast" | "reasoning" | "code" | "embedding"
     capabilities: frozenset[str]  # {"tool_calling", "structured_output", "json_mode"}
@@ -21,29 +21,39 @@ def build_chat_registry() -> list[ModelSpec]:
     """Build the ordered list of available chat models from environment configuration."""
     specs: list[ModelSpec] = []
     if settings.groq_api_key:
-        specs.append(
-            ModelSpec(
-                provider="groq",
-                model_id=settings.groq_model_fast,
-                role_tier="fast",
-                capabilities=frozenset({"tool_calling", "structured_output", "json_mode"}),
-                account_group="groq_default",
-                account_rpm_limit=settings.groq_account_rpm_limit,
-                model_rpm_limit=settings.groq_account_rpm_limit,
-                priority=10,
-            )
-        )
-        specs.append(
-            ModelSpec(
-                provider="groq",
-                model_id=settings.groq_model_reasoning,
-                role_tier="reasoning",
-                capabilities=frozenset({"tool_calling", "structured_output", "json_mode"}),
-                account_group="groq_default",
-                account_rpm_limit=settings.groq_account_rpm_limit,
-                model_rpm_limit=settings.groq_account_rpm_limit,
-                priority=10,
-            )
+        specs.extend(
+            [
+                ModelSpec(
+                    provider="groq",
+                    model_id=settings.groq_model_fast,
+                    role_tier="fast",
+                    capabilities=frozenset({"tool_calling", "structured_output", "json_mode"}),
+                    account_group="groq_default",
+                    account_rpm_limit=settings.groq_account_rpm_limit,
+                    model_rpm_limit=settings.groq_per_model_rpm_limit,
+                    priority=10,
+                ),
+                ModelSpec(
+                    provider="groq",
+                    model_id=settings.groq_model_reasoning,
+                    role_tier="reasoning",
+                    capabilities=frozenset({"tool_calling", "structured_output", "json_mode"}),
+                    account_group="groq_default",
+                    account_rpm_limit=settings.groq_account_rpm_limit,
+                    model_rpm_limit=settings.groq_per_model_rpm_limit,
+                    priority=11,
+                ),
+                ModelSpec(
+                    provider="groq",
+                    model_id=settings.groq_model_code,
+                    role_tier="code",
+                    capabilities=frozenset({"tool_calling", "structured_output", "json_mode"}),
+                    account_group="groq_default",
+                    account_rpm_limit=settings.groq_account_rpm_limit,
+                    model_rpm_limit=settings.groq_per_model_rpm_limit,
+                    priority=12,
+                ),
+            ]
         )
     if settings.nvidia_api_key:
         for idx, model_id in enumerate(
@@ -62,6 +72,42 @@ def build_chat_registry() -> list[ModelSpec]:
                     priority=20 + idx,
                 )
             )
+    if settings.openrouter_api_key:
+        # Last-resort :free fallback (shared 20 RPM / 50 RPD account-wide, resets 00:00 UTC)
+        specs.extend(
+            [
+                ModelSpec(
+                    provider="openrouter",
+                    model_id=settings.openrouter_model_code,
+                    role_tier="code",
+                    capabilities=frozenset({"tool_calling", "structured_output", "json_mode"}),
+                    account_group="openrouter_free",
+                    account_rpm_limit=settings.openrouter_account_rpm_limit,
+                    model_rpm_limit=settings.openrouter_account_rpm_limit,
+                    priority=31,
+                ),
+                ModelSpec(
+                    provider="openrouter",
+                    model_id=settings.openrouter_model_reasoning_1,
+                    role_tier="reasoning",
+                    capabilities=frozenset({"tool_calling", "structured_output", "json_mode"}),
+                    account_group="openrouter_free",
+                    account_rpm_limit=settings.openrouter_account_rpm_limit,
+                    model_rpm_limit=settings.openrouter_account_rpm_limit,
+                    priority=32,
+                ),
+                ModelSpec(
+                    provider="openrouter",
+                    model_id=settings.openrouter_model_reasoning_2,
+                    role_tier="reasoning",
+                    capabilities=frozenset({"tool_calling", "structured_output", "json_mode"}),
+                    account_group="openrouter_free",
+                    account_rpm_limit=settings.openrouter_account_rpm_limit,
+                    model_rpm_limit=settings.openrouter_account_rpm_limit,
+                    priority=33,
+                ),
+            ]
+        )
     return sorted(specs, key=lambda s: s.priority)
 
 

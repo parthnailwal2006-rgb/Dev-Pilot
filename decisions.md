@@ -170,8 +170,8 @@ All significant architectural decisions are recorded here **only after** scoring
    - **Lean Graph State:** Store compact typed metadata (plan, statuses, references/IDs, findings, proposed patch diffs, approval status, errors) in `StateGraph`; persist large logs, full code chunks, and raw test output in Neon.
    - **Human-in-the-Loop (`interrupt()`):** Mandatory pause before **branch creation, committing patches, or opening a PR**. Docker execution does *not* require pre-approval because containers run isolated (`--network none`, non-root, read-only rootfs, zero secrets per `ADR-002`). Resume cleanly from `PostgresSaver`.
    - **MCP vs. Native LangChain Tools:**
-     - **GitHub MCP (read-only):** list repos, read files/trees, commit SHAs, issues/PRs.
-     - **GitHub MCP (write-gated):** create branch, commit approved patch, open PR — structurally unreachable before `human_approval`.
+     - **GitHub REST (`httpx`, read-only):** list repos, fetch commit SHAs, and bulk-read file trees/contents for incremental AST-aware RAG indexing.
+     - **GitHub Remote MCP client (write-gated):** connects via `mcp` Python SDK (`streamablehttp_client`) to `https://api.githubcopilot.com/mcp/` with `X-MCP-Tools: create_branch,push_files,create_pull_request` — structurally unreachable before `human_approval` + server-side DB approval verification.
      - **Local Runner MCP facade (optional):** wraps the `ADR-002` allowlisted job API (never exposes raw host filesystem or terminal).
      - **Native Python LangChain tools:** internal Neon hybrid RAG queries, `PostgresStore` helpers, and diff/patch formatters.
 5. **Alternatives Considered:**

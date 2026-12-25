@@ -3,6 +3,7 @@ import time
 from collections import deque
 from datetime import UTC, datetime
 
+from app.core.config import settings
 from app.db.pool import get_pool
 from app.gateway.registry import ModelSpec
 
@@ -53,36 +54,58 @@ class HierarchicalRateLimiter:
             return True
 
     async def is_daily_exhausted(self, spec: ModelSpec) -> bool:
-        """Return True if the model has an active daily exhaustion marker in Neon."""
+        """Return True if the model (or shared OpenRouter account pool) is daily-exhausted in Neon."""
+        model_ids = [spec.model_id]
+        if spec.account_group == "openrouter_free":
+            model_ids.append("__account__")
         async with get_pool().connection() as conn, conn.cursor() as cur:
-                await cur.execute(
-                    """
-                    SELECT exhausted_until FROM quota_usage
-                    WHERE provider = %s AND model_id = %s AND usage_date = (NOW() AT TIME ZONE 'UTC')::date;
-                    """,
-                    (spec.provider, spec.model_id),
-                )
-                row = await cur.fetchone()
-        if not row or row[0] is None:
-            return False
-        return row[0] > datetime.now(UTC)
+            await cur.execute(
+                """
+                SELECT model_id, exhausted_until, requests_used FROM quota_usage
+                WHERE provider = %s AND model_id = ANY(%s) AND usage_date = (NOW() AT TIME ZONE 'UTC')::date;
+                """,
+                (spec.provider, model_ids),
+            )
+            rows = await cur.fetchall()
+        now = datetime.now(UTC)
+        for row in rows:
+            if row[1] is not None and row[1] > now:
+                return True
+            if (
+                spec.account_group == "openrouter_free"
+                and row[0] == "__account__"
+                and int(row[2] or 0) >= settings.openrouter_account_rpd_limit
+            ):
+                return True
+        return False
 
-    async def mark_daily_exhausted(self, spec: ModelSpec, until: datetime) -> None:
-        """Persist daily quota exhaustion timestamp in Neon."""
+    async def mark_daily_exhausted(
+        self,
+        spec: ModelSpec,
+        until: datetime,
+        *,
+        account_wide: bool = False,
+    ) -> None:
+        """Persist daily quota exhaustion timestamp in Neon (optionally account-wide)."""
+        target_model = "__account__" if account_wide or spec.account_group == "openrouter_free" else spec.model_id
         async with get_pool().connection() as conn, conn.cursor() as cur:
-                await cur.execute(
-                    """
-                    INSERT INTO quota_usage (provider, model_id, usage_date, exhausted_until)
-                    VALUES (%s, %s, (NOW() AT TIME ZONE 'UTC')::date, %s)
-                    ON CONFLICT (provider, model_id, usage_date) DO UPDATE
-                    SET exhausted_until = EXCLUDED.exhausted_until;
-                    """,
-                    (spec.provider, spec.model_id, until),
-                )
+            await cur.execute(
+                """
+                INSERT INTO quota_usage (provider, model_id, usage_date, exhausted_until)
+                VALUES (%s, %s, (NOW() AT TIME ZONE 'UTC')::date, %s)
+                ON CONFLICT (provider, model_id, usage_date) DO UPDATE
+                SET exhausted_until = EXCLUDED.exhausted_until;
+                """,
+                (spec.provider, target_model, until),
+            )
 
     async def record_usage(self, spec: ModelSpec, tokens: int) -> None:
-        """Increment daily request and token counters in Neon."""
-        async with get_pool().connection() as conn, conn.cursor() as cur:
+        """Increment daily request and token counters in Neon (also tracks OpenRouter account total)."""
+        target_ids = [spec.model_id]
+        if spec.account_group == "openrouter_free":
+            target_ids.append("__account__")
+        async with get_pool().connection() as conn, conn.transaction(), conn.cursor() as cur:
+            for target_id in target_ids:
                 await cur.execute(
                     """
                     INSERT INTO quota_usage (provider, model_id, usage_date, requests_used, tokens_used)
@@ -91,7 +114,7 @@ class HierarchicalRateLimiter:
                         requests_used = quota_usage.requests_used + 1,
                         tokens_used = quota_usage.tokens_used + EXCLUDED.tokens_used;
                     """,
-                    (spec.provider, spec.model_id, max(tokens, 0)),
+                    (spec.provider, target_id, max(tokens, 0)),
                 )
 
 

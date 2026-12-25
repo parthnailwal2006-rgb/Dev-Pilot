@@ -138,3 +138,40 @@ async def test_acquire_thread_lock_serializes_same_thread():
         ["start:b", "end:b", "start:a", "end:a"],
     )
     assert "thread-1" not in langgraph_memory._thread_locks
+
+
+@pytest.mark.asyncio
+async def test_prune_old_checkpoints_cleans_blobs_and_writes():
+    from contextlib import asynccontextmanager
+
+    cur = AsyncMock()
+    cur.execute = AsyncMock()
+    cur.rowcount = 3
+
+    @asynccontextmanager
+    async def _cursor():
+        yield cur
+
+    @asynccontextmanager
+    async def _transaction():
+        yield
+
+    conn = MagicMock()
+    conn.cursor = _cursor
+    conn.transaction = _transaction
+
+    @asynccontextmanager
+    async def _connection():
+        yield conn
+
+    fake_pool = MagicMock()
+    fake_pool.connection = _connection
+
+    with patch("app.db.langgraph_memory.get_pool", return_value=fake_pool):
+        deleted = await langgraph_memory.prune_old_checkpoints(days=30)
+
+    assert deleted == 3
+    executed_sql = " ".join(call.args[0].lower() for call in cur.execute.await_args_list)
+    assert "checkpoint_writes" in executed_sql
+    assert "checkpoints" in executed_sql
+    assert "checkpoint_blobs" in executed_sql

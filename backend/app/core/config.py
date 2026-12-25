@@ -29,17 +29,31 @@ class Settings(BaseSettings):
     groq_api_key: str | None = None
     nvidia_api_key: str | None = None
     gemini_api_key: str | None = None
+    openrouter_api_key: str | None = None
 
     # Centralized model registry (never hardcoded in agents)
     gemini_embedding_model: str = "text-embedding-004"
+
+    # Groq free plan limits (aligned with dashboard: 10 RPM / 100 RPD per model)
     groq_account_rpm_limit: int = 30
+    groq_per_model_rpm_limit: int = 10
+    groq_model_fast: str = "openai/gpt-oss-20b"
+    groq_model_reasoning: str = "openai/gpt-oss-120b"
+    groq_model_code: str = "qwen/qwen3.8-27b"
+
+    # NVIDIA free plan limits
     nvidia_account_rpm_limit: int = 40
-    groq_model_fast: str = "llama-3.1-8b-instant"
-    groq_model_reasoning: str = "llama-3.3-70b-versatile"
     nvidia_model_1: str = "meta/llama-3.1-70b-instruct"
     nvidia_model_2: str = "mistralai/mixtral-8x22b-instruct-v0.1"
     nvidia_model_3: str = "qwen/qwen2.5-coder-32b-instruct"
     nvidia_per_model_rpm_limit: int = 13
+
+    # OpenRouter :free fallback limits (account-wide 20 RPM, 50 RPD; resets 00:00 UTC)
+    openrouter_account_rpm_limit: int = 20
+    openrouter_account_rpd_limit: int = 50
+    openrouter_model_code: str = "z-ai/glm-5.3:free"
+    openrouter_model_reasoning_1: str = "prime-intellect/intellect-4:free"
+    openrouter_model_reasoning_2: str = "nvidia/nemotron-3.5-super-vl:free"
 
     # LangSmith observability (backend only)
     langsmith_tracing: bool = False

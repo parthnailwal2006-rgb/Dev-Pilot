@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
+from app.api.repos import router as repos_router
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.core.logging_config import configure_logging
@@ -58,3 +59,4 @@ async def health_ready() -> JSONResponse:
 
 
 app.include_router(auth_router)
+app.include_router(repos_router)

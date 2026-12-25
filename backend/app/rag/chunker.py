@@ -10,6 +10,7 @@ from tree_sitter import Language, Parser
 EXCLUDED_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__", ".venv", "venv", "coverage"}
 EXCLUDED_FILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock"}
 MAX_FILE_BYTES = 250_000
+MAX_CHUNK_CHARS = 6_000
 
 # Language objects are immutable and thread-safe; Parser instances are created per call.
 _LANGUAGES: dict[str, tuple[str, Language]] = {
@@ -93,20 +94,31 @@ def chunk_source(file_path: str, source: str) -> list[CodeChunk]:
         if node.type in _SYMBOL_TYPES:
             symbol_name = _extract_symbol_name(node, data)
             snippet = data[node.start_byte:node.end_byte].decode("utf-8", errors="ignore")
-            chunks.append(
-                CodeChunk(
-                    file_path=file_path,
-                    language=lang,
-                    symbol_name=symbol_name,
-                    symbol_type=node.type,
-                    start_line=node.start_point[0] + 1,
-                    end_line=node.end_point[0] + 1,
-                    content=snippet,
-                    content_hash=_hash(snippet),
+            start_line = node.start_point[0] + 1
+            if len(snippet) > MAX_CHUNK_CHARS:
+                chunks.extend(
+                    _line_fallback(
+                        file_path,
+                        lang,
+                        snippet,
+                        start_line_offset=start_line - 1,
+                        symbol_name=symbol_name,
+                        symbol_type=node.type,
+                    )
                 )
-            )
-            if node.type not in _CLASS_TYPES:
-                return
+            else:
+                chunks.append(
+                    CodeChunk(
+                        file_path=file_path,
+                        language=lang,
+                        symbol_name=symbol_name,
+                        symbol_type=node.type,
+                        start_line=start_line,
+                        end_line=node.end_point[0] + 1,
+                        content=snippet,
+                        content_hash=_hash(snippet),
+                    )
+                )
         for child in node.children:
             walk(child)
 
@@ -120,8 +132,11 @@ def _line_fallback(
     source: str,
     window: int = 80,
     overlap: int = 15,
+    start_line_offset: int = 0,
+    symbol_name: str = "",
+    symbol_type: str = "block",
 ) -> list[CodeChunk]:
-    """Split source into overlapping line windows when AST symbols are unavailable."""
+    """Split source into overlapping line windows when AST symbols are unavailable or oversized."""
     lines = source.splitlines()
     if not lines:
         return []
@@ -135,10 +150,10 @@ def _line_fallback(
                 CodeChunk(
                     file_path=file_path,
                     language=language,
-                    symbol_name="",
-                    symbol_type="block",
-                    start_line=start + 1,
-                    end_line=end,
+                    symbol_name=symbol_name,
+                    symbol_type=symbol_type,
+                    start_line=start_line_offset + start + 1,
+                    end_line=start_line_offset + end,
                     content=block,
                     content_hash=_hash(block),
                 )

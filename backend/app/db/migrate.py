@@ -8,15 +8,17 @@ from app.core.config import settings
 
 
 async def run_migrations() -> None:
-    """Apply idempotent SQL schema migrations separately from worker startup."""
-    sql_path = Path(__file__).parent / "migrations" / "001_init.sql"
-    sql = sql_path.read_text(encoding="utf-8")
+    """Apply all idempotent SQL schema migrations in order, separately from worker startup."""
+    migrations_dir = Path(__file__).parent / "migrations"
+    sql_files = sorted(migrations_dir.glob("*.sql"))
     async with await psycopg.AsyncConnection.connect(
         settings.database_url,
         autocommit=True,
     ) as conn, conn.cursor() as cur:
-        await cur.execute(sql)
-    print("Migrations applied successfully.")
+        for sql_path in sql_files:
+            sql = sql_path.read_text(encoding="utf-8")
+            await cur.execute(sql)
+    print(f"Applied {len(sql_files)} migration(s) successfully.")
 
 
 if __name__ == "__main__":

@@ -58,3 +58,19 @@ def test_chunk_source_sql_uses_overlapping_line_windows():
     # Overlaps by 15 lines (starts at 66) and ends at 100
     assert chunks[1].start_line == 66
     assert chunks[1].end_line == 100
+
+
+def test_chunk_source_splits_oversized_ast_symbol_and_captures_nested_functions():
+    from app.rag.chunker import MAX_CHUNK_CHARS
+
+    big_body = "\n".join(f"    value_{i} = {i}" for i in range(500))
+    source = (
+        "def outer():\n"
+        "    def inner_helper():\n"
+        "        return 42\n"
+        f"{big_body}\n"
+    )
+    chunks = chunk_source("big.py", source)
+    assert all(len(c.content) <= MAX_CHUNK_CHARS for c in chunks)
+    assert any(c.symbol_name == "outer" and "value_499" in c.content for c in chunks)
+    assert any(c.symbol_name == "inner_helper" for c in chunks)

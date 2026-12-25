@@ -72,16 +72,41 @@ def lessons_namespace(user_id: str, repo_id: str) -> tuple[str, str, str]:
 
 
 async def prune_old_checkpoints(days: int = 30) -> int:
-    """Delete checkpoints older than `days` to keep Neon free-tier storage healthy."""
+    """Delete checkpoints and orphaned blobs/writes older than `days`."""
     if days < 1:
         raise ValueError("days must be at least 1.")
     cutoff = datetime.now(UTC) - timedelta(days=days)
-    async with get_pool().connection() as conn, conn.cursor() as cur:
+    async with get_pool().connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(
-            "DELETE FROM checkpoints WHERE (checkpoint->>'ts')::timestamptz < %s",
+            """
+            WITH expired AS (
+                SELECT thread_id, checkpoint_ns, checkpoint_id
+                FROM checkpoints
+                WHERE (checkpoint->>'ts')::timestamptz < %s
+            )
+            DELETE FROM checkpoint_writes w
+            USING expired e
+            WHERE w.thread_id = e.thread_id
+              AND w.checkpoint_ns = e.checkpoint_ns
+              AND w.checkpoint_id = e.checkpoint_id;
+            """,
+            (cutoff,),
+        )
+        await cur.execute(
+            "DELETE FROM checkpoints WHERE (checkpoint->>'ts')::timestamptz < %s;",
             (cutoff,),
         )
         deleted = cur.rowcount or 0
+        await cur.execute(
+            """
+            DELETE FROM checkpoint_blobs b
+            WHERE NOT EXISTS (
+                SELECT 1 FROM checkpoints c
+                WHERE c.thread_id = b.thread_id
+                  AND c.checkpoint_ns = b.checkpoint_ns
+            );
+            """
+        )
     return deleted
 
 

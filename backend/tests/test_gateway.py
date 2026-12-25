@@ -7,15 +7,20 @@ from app.gateway.rate_limiter import HierarchicalRateLimiter
 from app.gateway.registry import ModelSpec, build_chat_registry, select_candidates
 
 
-def _make_fake_pool(fetchone_result=None):
+def _make_fake_pool(fetchall_result=None):
     cur = MagicMock()
     cur.execute = AsyncMock()
-    cur.fetchone = AsyncMock(return_value=fetchone_result)
+    cur.fetchall = AsyncMock(return_value=fetchall_result if fetchall_result is not None else [])
     cur.__aenter__ = AsyncMock(return_value=cur)
     cur.__aexit__ = AsyncMock(return_value=None)
 
+    tx = MagicMock()
+    tx.__aenter__ = AsyncMock(return_value=tx)
+    tx.__aexit__ = AsyncMock(return_value=None)
+
     conn = MagicMock()
     conn.cursor = MagicMock(return_value=cur)
+    conn.transaction = MagicMock(return_value=tx)
     conn.__aenter__ = AsyncMock(return_value=conn)
     conn.__aexit__ = AsyncMock(return_value=None)
 
@@ -28,14 +33,18 @@ def test_build_chat_registry_and_select_candidates():
     with (
         patch("app.gateway.registry.settings.groq_api_key", "gsk_test"),
         patch("app.gateway.registry.settings.nvidia_api_key", "nvapi-test"),
+        patch("app.gateway.registry.settings.openrouter_api_key", "sk-or-test"),
     ):
         registry = build_chat_registry()
-        assert len(registry) == 5
+        assert len(registry) == 9
         assert registry[0].provider == "groq"
+        assert all("gemma" not in m.model_id.lower() for m in registry)
 
         code_candidates = select_candidates("code", {"tool_calling", "structured_output"})
-        assert code_candidates[0].role_tier == "code"
-        assert code_candidates[0].provider == "nvidia"
+        assert [c.provider for c in code_candidates[:3]] == ["groq", "nvidia", "openrouter"]
+        assert code_candidates[0].model_id == "qwen/qwen3.8-27b"
+        assert code_candidates[1].model_id == "qwen/qwen2.5-coder-32b-instruct"
+        assert code_candidates[2].model_id == "z-ai/glm-5.3:free"
 
         impossible = select_candidates("fast", {"nonexistent_capability"})
         assert impossible == []
@@ -137,13 +146,59 @@ async def test_rate_limiter_daily_quota_persistence():
     )
 
     future = datetime.now(UTC) + timedelta(hours=2)
-    pool, cur = _make_fake_pool(fetchone_result=(future,))
+    pool, cur = _make_fake_pool(fetchall_result=[(spec.model_id, future, 10)])
     with patch("app.gateway.rate_limiter.get_pool", return_value=pool):
         assert await limiter.is_daily_exhausted(spec) is True
         await limiter.mark_daily_exhausted(spec, future)
         await limiter.record_usage(spec, tokens=123)
 
     assert cur.execute.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_openrouter_account_rpd_and_failed_request_tracking():
+    from app.core.errors import AppError
+    from app.gateway import gateway
+
+    or_spec = ModelSpec(
+        provider="openrouter",
+        model_id="z-ai/glm-5.3:free",
+        role_tier="code",
+        capabilities=frozenset({"tool_calling", "structured_output"}),
+        account_group="openrouter_free",
+        account_rpm_limit=20,
+        model_rpm_limit=20,
+        priority=31,
+    )
+
+    pool, _ = _make_fake_pool(fetchall_result=[("__account__", None, 50)])
+    limiter = HierarchicalRateLimiter()
+    with patch("app.gateway.rate_limiter.get_pool", return_value=pool):
+        assert await limiter.is_daily_exhausted(or_spec) is True
+
+    class BalanceErr(Exception):
+        status_code = 402
+
+    assert gateway._classify_error(BalanceErr("negative balance")) == ("daily_exhausted", None)
+
+    client = MagicMock()
+    client.ainvoke = AsyncMock(side_effect=BalanceErr("402 insufficient credits"))
+    limiter.is_daily_exhausted = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    limiter.record_usage = AsyncMock()  # type: ignore[method-assign]
+    limiter.mark_daily_exhausted = AsyncMock()  # type: ignore[method-assign]
+
+    with (
+        patch("app.gateway.gateway.select_candidates", return_value=[or_spec]),
+        patch("app.gateway.gateway.rate_limiter", limiter),
+        patch("app.gateway.gateway._build_client", return_value=client),
+        pytest.raises(AppError) as exc_info,
+    ):
+        await gateway.invoke_chat(["fix bug"], role_tier="code")
+
+    assert exc_info.value.code == "LLM_EXHAUSTED"
+    limiter.record_usage.assert_awaited_once_with(or_spec, tokens=0)
+    limiter.mark_daily_exhausted.assert_awaited_once()
+    assert limiter.mark_daily_exhausted.call_args.kwargs["account_wide"] is True
 
 
 @pytest.mark.asyncio
@@ -267,3 +322,42 @@ async def test_gateway_embed_texts_empty_and_success():
 
     assert vectors == [[0.1, 0.2]]
     limiter.record_usage.assert_awaited_once()
+
+
+def test_classify_error_does_not_match_tpd_or_rpd_substrings():
+    from app.gateway.gateway import _classify_error
+
+    kind, _ = _classify_error(RuntimeError("upstream httpd 502 error"))
+    assert kind != "daily_exhausted"
+
+
+@pytest.mark.asyncio
+async def test_invoke_chat_fails_fast_when_all_candidates_daily_exhausted():
+    from app.core.errors import AppError
+    from app.gateway import gateway
+
+    groq_spec = ModelSpec(
+        provider="groq",
+        model_id="llama-3.3-70b-versatile",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="groq_default",
+        account_rpm_limit=30,
+        model_rpm_limit=30,
+        priority=10,
+    )
+
+    limiter = HierarchicalRateLimiter()
+    limiter.is_daily_exhausted = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    sleep_mock = AsyncMock()
+
+    with (
+        patch("app.gateway.gateway.select_candidates", return_value=[groq_spec]),
+        patch("app.gateway.gateway.rate_limiter", limiter),
+        patch("app.gateway.gateway.asyncio.sleep", sleep_mock),
+        pytest.raises(AppError) as exc_info,
+    ):
+        await gateway.invoke_chat(["hello"])
+
+    assert exc_info.value.code == "LLM_EXHAUSTED"
+    sleep_mock.assert_not_awaited()
