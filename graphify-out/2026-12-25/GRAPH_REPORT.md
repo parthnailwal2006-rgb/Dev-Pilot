@@ -1,13 +1,13 @@
-# Graph Report - DevPilot  (2026-12-24)
+# Graph Report - DevPilot  (2026-12-25)
 
 ## Corpus Check
-- 69 files · ~34,636 words
+- 82 files · ~40,856 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 8 file(s) not represented in the graph (top: .mmd 6, (none) 1, .example 1)
 
 ## Summary
-- 589 nodes · 1233 edges · 34 communities (22 shown, 12 thin omitted)
-- Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 50 edges (avg confidence: 0.91)
+- 726 nodes · 1654 edges · 38 communities (28 shown, 10 thin omitted)
+- Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 61 edges (avg confidence: 0.9)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
@@ -20,7 +20,7 @@
 - Backend Auth & OAuth
 - Backend Config, Logging & Errors
 - Frontend Packages & Tooling
-- Provider API Call (Gemini, Groq, NVIDIA)
+- 5. Docker Run (Allowlisted exec array, --network none, RO, 120s)
 - Backend & Frontend Dependencies
 - gateway.py
 - DevPilot AI Project Memory & Progress
@@ -33,24 +33,30 @@
 - 001_init.sql
 - Runner WebSocket Auth Channel
 - AppError
+- gateway.py
 - test_db.py
+- Centralized LLM Gateway (Token Buckets & Fallback)
+- LangGraph Orchestrator (StateGraph + Testing Subgraph + HITL)
 - Backend Dev & Test Tools
-- test_rag_indexer_retriever.py
+- pytest
+- analyze_failures (Classify & Retry if iter < 3)
+- Provider API Call (Gemini, Groq, NVIDIA)
+- Local Execution Agent (Python, Windows 11)
+- AST Branch Counter (<= 10 branches gate)
+- manager.py
 - get_pool
-- langgraph_memory.py
-- pool.py
 
 ## God Nodes (most connected - your core abstractions)
-1. `AppError` - 32 edges
-2. `get_pool()` - 24 edges
-3. `ModelSpec` - 21 edges
-4. `apiRequest()` - 21 edges
-5. `HierarchicalRateLimiter` - 18 edges
-6. `Layout()` - 17 edges
-7. `_run_indexing_job()` - 15 edges
-8. `index_chunks()` - 14 edges
-9. `react-router-dom` - 14 edges
-10. `_github_get()` - 13 edges
+1. `AppError` - 57 edges
+2. `get_pool()` - 32 edges
+3. `invoke_chat()` - 24 edges
+4. `ModelSpec` - 23 edges
+5. `apiRequest()` - 21 edges
+6. `HierarchicalRateLimiter` - 20 edges
+7. `index_chunks()` - 17 edges
+8. `Layout()` - 17 edges
+9. `_run_indexing_job()` - 16 edges
+10. `verify_repo_ownership()` - 16 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `FastAPI + Uvicorn + Pydantic Dependencies` --implements--> `FastAPI Backend (Render)`  [INFERRED]
@@ -67,51 +73,51 @@
 ## Import Cycles
 - None detected.
 
-## Communities (34 total, 12 thin omitted)
+## Communities (38 total, 10 thin omitted)
 
 ### Community 0 - "Frontend Pages & API Client"
 Cohesion: 0.08
 Nodes (54): dependencies, lucide-react@^0.469.0, react@^18.3.1, react-dom@^18.3.1, react-hot-toast@^2.6.1, react-router-dom@^7.1.1, API_BASE, apiRequest() (+46 more)
 
 ### Community 1 - "Backend Auth & OAuth"
-Cohesion: 0.08
-Nodes (18): auth_logout(), auth_me(), github_callback(), github_login(), cookie_kwargs(), encrypt_token(), extract_session_from_ws(), get_current_session() (+10 more)
+Cohesion: 0.06
+Nodes (20): auth_logout(), auth_me(), github_callback(), github_login(), register_exception_handlers(), cookie_kwargs(), encrypt_token(), extract_session_from_ws() (+12 more)
 
 ### Community 2 - "Backend Config, Logging & Errors"
-Cohesion: 0.06
-Nodes (17): Settings, register_exception_handlers(), configure_logging(), JsonFormatter, mask_secrets(), SecretMaskingFilter, health(), health_ready() (+9 more)
+Cohesion: 0.11
+Nodes (13): Settings, configure_logging(), JsonFormatter, mask_secrets(), SecretMaskingFilter, _base_env_kwargs(), test_config_enforces_production_secret_lengths(), test_config_rejects_bad_database_scheme() (+5 more)
 
 ### Community 3 - "Frontend Packages & Tooling"
 Cohesion: 0.08
 Nodes (34): devDependencies, eslint@^9.17.0, @eslint/js@^9.39.5, eslint-plugin-react-hooks@^7.1.1, eslint-plugin-react-refresh@^0.5.8, globals@^17.15.0, jsdom@^31.3.0, @testing-library/jest-dom@^8.0.0 (+26 more)
 
-### Community 4 - "Provider API Call (Gemini, Groq, NVIDIA)"
-Cohesion: 0.06
-Nodes (36): Agent / RAG Request (gateway.invoke / gateway.embed), Capability Filter (tool_calling, json_mode, structured_output), 429 Daily (RPD/TPD exhausted_until in Neon), Fail Fast (No Eligible Model or Quotas Exhausted), Model Registry (Env: provider, model_id, tier, limits), Neon quota_usage (Persisted Daily RPD/TPD), 401 / 400 / Schema Error (Fail Immediately), Provider API Call (Gemini, Groq, NVIDIA) (+28 more)
+### Community 4 - "5. Docker Run (Allowlisted exec array, --network none, RO, 120s)"
+Cohesion: 0.22
+Nodes (9): 3. Atomic Claim (POST /runner/jobs/claim FOR UPDATE SKIP LOCKED), 5. Docker Run (Allowlisted exec array, --network none, RO, 120s), Heartbeat Loop (Every 15s, renews 60s Neon lease), Idempotent Result Write (job.result guarded by idempotency_key), Live Log Streaming (WSS job.log -> UI /ws/ui), 1. Persist Job (execution_jobs row, idempotency_key), 4. Pre-Flight (realpath check + AST branch counter), Reconnect & Cancel (runner.sync, job.cancel, RUNNER_OFFLINE) (+1 more)
 
 ### Community 5 - "Backend & Frontend Dependencies"
 Cohesion: 0.06
 Nodes (28): FastAPI + Uvicorn + Pydantic Dependencies, LangChain + LangGraph + Checkpoint Postgres + Providers + LangSmith, psycopg + pgvector Dependencies, tree-sitter AST Parser Dependencies, Frontend HTML Entrypoint (index.html), /src/main.jsx Entry Script, Atomic Job Claiming (FOR UPDATE SKIP LOCKED), Deterministic 10-Branch AST Gate for CrossHair (+20 more)
 
 ### Community 6 - "gateway.py"
-Cohesion: 0.09
-Nodes (18): _build_client(), _classify_error(), _extract_tokens(), invoke_chat(), _jitter(), HierarchicalRateLimiter, build_chat_registry(), ModelSpec (+10 more)
+Cohesion: 0.10
+Nodes (17): _classify_error(), HierarchicalRateLimiter, build_chat_registry(), ModelSpec, select_candidates(), _make_fake_pool(), test_build_chat_registry_and_select_candidates(), test_classify_error_does_not_match_tpd_or_rpd_substrings() (+9 more)
 
 ### Community 7 - "DevPilot AI Project Memory & Progress"
 Cohesion: 0.39
 Nodes (8): ADR-001: Defer Redis in v1 (PostgreSQL + In-Process Coordination), ADR-002: Hybrid Neon-Backed Job Queue + Outbound WS & Docker Sandbox, ADR-003: Unified Neon PostgreSQL Memory & Hybrid AST-Aware pgvector RAG, ADR-004: Centralized Hierarchical LLM Gateway (Gemini, Groq, NVIDIA), ADR-005: Single LangGraph StateGraph, Testing Subgraph, and Split MCP Boundary, ADR-006: Three-Tier Testing (Static, Concolic w/ 10-Branch Cap, Dynamic) & LangSmith, DevPilot AI Project Memory & Progress, DevPilot AI Setup & Documentation Map
 
 ### Community 8 - "generate_tests (pytest/hypothesis or vitest/jest)"
-Cohesion: 0.15
-Nodes (17): aggregate_report (Verified/Static/Hypotheses), analyze_failures (Classify & Retry if iter < 3), AST Branch Counter (<= 10 branches gate), bug_detection_node (Parallel), code_review_node (Parallel), codebase_node (Exact SQL + Hybrid RRF RAG), create_branch_and_pr (Write-Gated GitHub MCP), dispatch_docker_job (Isolated --network none) (+9 more)
+Cohesion: 0.33
+Nodes (7): bug_detection_node (Parallel), code_review_node (Parallel), codebase_node (Exact SQL + Hybrid RRF RAG), generate_tests (pytest/hypothesis or vitest/jest), plan_task (Manager), START (User prompt + repo_id), static_scan_job (Docker: ruff, mypy, bandit, eslint, semgrep)
 
 ### Community 9 - "AST Chunking & Hybrid RAG"
 Cohesion: 0.18
 Nodes (14): content_hash (SHA check in Neon), Context Build (Format chunks + file_path:start-end), Exact SQL Lookup (repo_id + symbol_name / file_path), File Filtering (Skip binaries, node_modules, lockfiles), Gemini Embed (Via LLM Gateway), GitHub MCP (Read-only Adapter), Graph State (retrieved_chunk_ids + summary), Metadata Extract (symbol_name/type, imports, file_path) (+6 more)
 
 ### Community 10 - "chunker.py"
-Cohesion: 0.11
-Nodes (12): run_migrations(), chunk_source(), walk(), _extract_symbol_name(), _hash(), _line_fallback(), should_index_file(), test_chunk_source_js_arrow_functions() (+4 more)
+Cohesion: 0.10
+Nodes (14): _fetch_and_chunk(), run_migrations(), chunk_source(), walk(), _extract_symbol_name(), _hash(), _line_fallback(), should_index_file() (+6 more)
 
 ### Community 12 - "GitHub OAuth Login Flow"
 Cohesion: 0.40
@@ -134,48 +140,72 @@ Cohesion: 0.67
 Nodes (3): Constant-Time Verify (hmac.compare_digest), Trusted Job Channel (runner.sync, heartbeat, job.log, job.result), Windows 11 Runner (WSS /ws/runner Bearer RUNNER_AUTH_TOKEN)
 
 ### Community 17 - "AppError"
-Cohesion: 0.10
-Nodes (30): _get_github_token(), get_repos(), _run_indexing_job(), _fetch_and_chunk(), trigger_index(), AppError, decrypt_token(), create_github_client() (+22 more)
+Cohesion: 0.08
+Nodes (32): _get_github_token(), get_repos(), _run_indexing_job(), trigger_index(), AppError, decrypt_token(), create_github_client(), get_branch_head_sha() (+24 more)
+
+### Community 18 - "gateway.py"
+Cohesion: 0.11
+Nodes (20): bug_detection_node(), code_review_node(), documentation_node(), fix_generator_node(), FindingDraft, FindingItem, FindingsOutput, PatchOutput (+12 more)
 
 ### Community 21 - "test_db.py"
-Cohesion: 0.13
-Nodes (7): _reset_pool_state(), test_acquire_thread_lock_serializes_same_thread(), worker(), test_init_pool_concurrency_creates_single_pool(), test_init_pool_does_not_retry_permanent_error(), test_init_pool_failure_resets_global_pool_and_closes(), test_langgraph_checkpointer_and_store_share_app_pool()
+Cohesion: 0.08
+Nodes (11): acquire_thread_lock(), prune_old_checkpoints(), init_pool(), _safe_close(), _reset_pool_state(), test_acquire_thread_lock_serializes_same_thread(), worker(), test_init_pool_concurrency_creates_single_pool() (+3 more)
 
-### Community 30 - "test_rag_indexer_retriever.py"
-Cohesion: 0.24
-Nodes (10): CodeChunk, index_chunks(), _make_chunk(), _mock_pool(), test_hybrid_search_validation_and_deduplicated_rrf(), test_index_chunks_cleans_up_staged_generation_on_embed_failure(), test_index_chunks_empty_repo_clears_stale_chunks(), test_index_chunks_rejects_non_positive_batch_size() (+2 more)
+### Community 25 - "Centralized LLM Gateway (Token Buckets & Fallback)"
+Cohesion: 0.25
+Nodes (8): Agent / RAG Request (gateway.invoke / gateway.embed), Capability Filter (tool_calling, json_mode, structured_output), Fail Fast (No Eligible Model or Quotas Exhausted), Model Registry (Env: provider, model_id, tier, limits), Neon quota_usage (Persisted Daily RPD/TPD), AsyncPostgresSaver (LangGraph Checkpoints), AsyncPostgresStore (Long-Term Memory Namespaces), Centralized LLM Gateway (Token Buckets & Fallback)
 
-### Community 31 - "get_pool"
-Cohesion: 0.23
-Nodes (5): get_pool(), embed_texts(), _cleanup_failed_generation(), validate_and_format_vector(), hybrid_search()
+### Community 27 - "LangGraph Orchestrator (StateGraph + Testing Subgraph + HITL)"
+Cohesion: 0.29
+Nodes (8): Query Input (From codebase_node or user prompt), External Services (GitHub, Groq, NVIDIA, Gemini, LangSmith), FastAPI REST API (Render Cloud), GitHub MCP Adapter (Read-only & Write-gated), Hybrid RAG Service (tree-sitter + Exact SQL + RRF), LangGraph Orchestrator (StateGraph + Testing Subgraph + HITL), Neon App Tables (users, repos, runs, execution_jobs, approvals, quota_usage, runner_state), code_chunks (pgvector HNSW + tsvector GIN)
 
-### Community 56 - "langgraph_memory.py"
+### Community 30 - "pytest"
+Cohesion: 0.12
+Nodes (18): codebase_node(), embed_texts(), CodeChunk, _activate_generation(), _cleanup_failed_generation(), index_chunks(), validate_and_format_vector(), hybrid_search() (+10 more)
+
+### Community 31 - "analyze_failures (Classify & Retry if iter < 3)"
+Cohesion: 0.40
+Nodes (6): aggregate_report (Verified/Static/Hypotheses), analyze_failures (Classify & Retry if iter < 3), create_branch_and_pr (Write-Gated GitHub MCP), documentation_node (Conditional), END (PR URL or Report only), human_approval (LangGraph interrupt & PostgresSaver)
+
+### Community 32 - "Provider API Call (Gemini, Groq, NVIDIA)"
+Cohesion: 0.47
+Nodes (6): 429 Daily (RPD/TPD exhausted_until in Neon), 401 / 400 / Schema Error (Fail Immediately), Provider API Call (Gemini, Groq, NVIDIA), 200 OK Success (Update quota_usage & LangSmith Trace), 429 Transient (RPM/TPM Cooldown & Fallback-First), Two-Level asyncio Token Bucket (Account + Per-Model RPM)
+
+### Community 33 - "Local Execution Agent (Python, Windows 11)"
+Cohesion: 0.40
+Nodes (5): Docker Desktop Sandbox (Isolated Untrusted Execution), Local Execution Agent (Python, Windows 11), Owner Browser (Allowlisted GitHub OAuth), React 18 + Vite 6 SPA (Vercel), WebSocket Hub (In-Memory: /ws/ui & /ws/runner)
+
+### Community 34 - "AST Branch Counter (<= 10 branches gate)"
+Cohesion: 0.67
+Nodes (4): AST Branch Counter (<= 10 branches gate), dispatch_docker_job (Isolated --network none), python_concolic (CrossHair in Docker), Skip CrossHair (Log exceeds_branch_cap)
+
+### Community 56 - "manager.py"
 Cohesion: 0.10
-Nodes (6): acquire_thread_lock(), get_checkpointer(), get_store(), prune_old_checkpoints(), setup_langgraph_tables(), close_pool()
+Nodes (22): aggregate_report_node(), _classify_finding(), estimate_message_tokens(), _extract_message_text(), _format_untrusted_memory(), plan_task_node(), trim_conversation_history(), verify_repo_ownership() (+14 more)
 
-### Community 57 - "pool.py"
-Cohesion: 0.28
-Nodes (3): check_db_health(), init_pool(), _safe_close()
+### Community 57 - "get_pool"
+Cohesion: 0.05
+Nodes (26): parse_uuid(), check_db_health(), get_pool(), approve_run_changes(), _call_mcp_tool(), claim_approved_run_for_write(), compute_changeset_digest(), create_branch_commit_and_pr() (+18 more)
 
 ## Knowledge Gaps
 - **43 isolated node(s):** `Owner Clicks Login (GET /api/auth/login)`, `Session Cookie (HttpOnly, Secure, SameSite=Lax -> Vercel SPA)`, `GitHub PR (New Branch Only, Never Main)`, `Graph Pauses (LangGraph interrupt & Neon Checkpoint)`, `Three-Bucket Finding Honesty Contract` (+38 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 193 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **12 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 233 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **10 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `get_pool()` connect `get_pool` to `Backend Auth & OAuth`, `gateway.py`, `AppError`, `test_rag_indexer_retriever.py`, `langgraph_memory.py`, `pool.py`?**
-  _High betweenness centrality (0.033) - this node is a cross-community bridge._
-- **Are the 5 inferred relationships involving `AppError` (e.g. with `github_callback()` and `test_gateway_401_fails_fast_without_retry()`) actually correct?**
-  _`AppError` has 5 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `AppError` connect `AppError` to `Backend Auth & OAuth`, `gateway.py`, `gateway.py`, `pytest`, `manager.py`, `get_pool`?**
+  _High betweenness centrality (0.083) - this node is a cross-community bridge._
+- **Are the 13 inferred relationships involving `AppError` (e.g. with `github_callback()` and `test_gateway_401_fails_fast_without_retry()`) actually correct?**
+  _`AppError` has 13 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `Owner Clicks Login (GET /api/auth/login)`, `Session Cookie (HttpOnly, Secure, SameSite=Lax -> Vercel SPA)`, `GitHub PR (New Branch Only, Never Main)` to the rest of the system?**
   _43 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `Frontend Pages & API Client` be split into smaller, more focused modules?**
   _Cohesion score 0.07721518987341772 - nodes in this community are weakly interconnected._
-- **Why does `AppError` connect `AppError` to `Backend Auth & OAuth`, `Backend Config, Logging & Errors`, `gateway.py`, `get_pool`?**
-  _High betweenness centrality (0.031) - this node is a cross-community bridge._
-- **Are the 7 inferred relationships involving `ModelSpec` (e.g. with `_build_client()` and `HierarchicalRateLimiter`) actually correct?**
-  _`ModelSpec` has 7 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `get_pool()` connect `get_pool` to `Backend Auth & OAuth`, `gateway.py`, `AppError`, `test_db.py`, `pytest`, `manager.py`?**
+  _High betweenness centrality (0.038) - this node is a cross-community bridge._
+- **Are the 2 inferred relationships involving `ModelSpec` (e.g. with `_build_client()` and `HierarchicalRateLimiter`) actually correct?**
+  _`ModelSpec` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Backend Auth & OAuth` be split into smaller, more focused modules?**
-  _Cohesion score 0.08292682926829269 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.06140350877192982 - nodes in this community are weakly interconnected._

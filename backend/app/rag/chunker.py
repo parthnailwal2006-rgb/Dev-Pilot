@@ -28,7 +28,6 @@ _SYMBOL_TYPES = {
     "method_definition",
     "arrow_function",
 }
-_CLASS_TYPES = {"class_definition", "class_declaration"}
 
 
 @dataclass

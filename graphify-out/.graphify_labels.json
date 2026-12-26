@@ -1,10 +1,8 @@
 {
   "0": "Frontend Pages & API Client",
-  "1": "Backend Auth & OAuth",
   "2": "Backend Config, Logging & Errors",
   "3": "Frontend Packages & Tooling",
   "5": "Backend & Frontend Dependencies",
-  "9": "AST Chunking & Hybrid RAG",
   "12": "GitHub OAuth Login Flow",
   "13": "HITL Approval & PR Gate",
   "14": "Core Documentation & Contracts",
@@ -12,7 +10,6 @@
   "19": "API Package Init",
   "20": "Core Package Init",
   "22": "Gateway Package Init",
-  "23": "Graph Package Init",
   "24": "Backend App Init",
   "26": "RAG Package Init",
   "28": "WebSockets Package Init",
