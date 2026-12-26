@@ -20,6 +20,7 @@ Security controls:
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +35,9 @@ DEFAULT_TIMEOUT_S: Final[int] = 120
 
 _PINNED_IMAGES_FILE: Final[Path] = (
     Path(__file__).resolve().parents[1] / "docker" / "pinned_images.json"
+)
+_PINNED_IMAGE_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:sha256:[0-9a-f]{64}|[a-zA-Z0-9][a-zA-Z0-9._/:@-]*@sha256:[0-9a-f]{64})$"
 )
 
 
@@ -106,12 +110,12 @@ def _load_trusted_image(spec: JobSpec) -> str:
     if _PINNED_IMAGES_FILE.is_file():
         try:
             data = json.loads(_PINNED_IMAGES_FILE.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict):
+                raise TypeError("pinned_images.json must contain a JSON object.")
             pinned = data.get(spec.image_key)
-            if isinstance(pinned, str) and (
-                pinned.startswith("sha256:") or "@sha256:" in pinned
-            ):
+            if isinstance(pinned, str) and _PINNED_IMAGE_RE.match(pinned):
                 return pinned
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, TypeError) as exc:
             raise ValueError(
                 f"Failed to load trusted pinned image config from {_PINNED_IMAGES_FILE}: {exc}"
             ) from exc

@@ -593,6 +593,72 @@
     "ast_hash": "6c83acf0b0c2a0b8a208186095f9b7d3",
     "semantic_hash": ""
   },
+  "local-runner/docker/Dockerfile.js": {
+    "mtime": 1798283906.7230828,
+    "seen": 1798284542.784253,
+    "ast_hash": "a48f343178fe733ed5bf165e7090fea9",
+    "semantic_hash": ""
+  },
+  "local-runner/docker/pinned_images.json": {
+    "mtime": 1798284014.93831,
+    "seen": 1798284542.7842546,
+    "ast_hash": "7344d1b0fcf2e2ea1e3eb02826700d28",
+    "semantic_hash": ""
+  },
+  "local-runner/docker/semgrep-rules/default.yml": {
+    "mtime": 1798283829.4686368,
+    "seen": 1798284542.7842557,
+    "ast_hash": "0549f961656197a8f135f87ee08f7e4e",
+    "semantic_hash": ""
+  },
+  "local-runner/runner/__init__.py": {
+    "mtime": 1798283798.2921698,
+    "seen": 1798284542.7842565,
+    "ast_hash": "35549c536e6f6ee958e766d2a20de96f",
+    "semantic_hash": ""
+  },
+  "local-runner/runner/branch_counter.py": {
+    "mtime": 1798284496.8218877,
+    "seen": 1798284542.7842577,
+    "ast_hash": "4c3626294fe421afd0523c152da5f087",
+    "semantic_hash": ""
+  },
+  "local-runner/runner/container_manager.py": {
+    "mtime": 1798284496.6070917,
+    "seen": 1798284542.7842586,
+    "ast_hash": "7556b527eca51257202ea70d1cdaffbf",
+    "semantic_hash": ""
+  },
+  "local-runner/runner/executor.py": {
+    "mtime": 1798284526.3843946,
+    "seen": 1798284542.7842596,
+    "ast_hash": "f5892aa9465a9c5c620fe53d493bfcc5",
+    "semantic_hash": ""
+  },
+  "local-runner/runner/sandbox.py": {
+    "mtime": 1798284496.7206593,
+    "seen": 1798284542.7842605,
+    "ast_hash": "f880c7bc9da9d4b85635f8021deccd7c",
+    "semantic_hash": ""
+  },
+  "local-runner/tests/test_branch_counter.py": {
+    "mtime": 1798284526.2630026,
+    "seen": 1798284542.784262,
+    "ast_hash": "b389690ff66e65fc6a6f89344ca06a2d",
+    "semantic_hash": ""
+  },
+  "local-runner/tests/test_executor.py": {
+    "mtime": 1798284507.3202176,
+    "seen": 1798284542.784263,
+    "ast_hash": "0f409e80dcc91abb30abe1ae5e60b9d5",
+    "semantic_hash": ""
+  },
+  "local-runner/tests/test_sandbox_security.py": {
+    "mtime": 1798284507.426682,
+    "seen": 1798284542.7842638,
+    "ast_hash": "7aa96e5cb249fa154e3e74e97d4daf4c",
+    "semantic_hash": ""
+  },
   "frontend/package-lock.json": {
     "mtime": 1797783693.066282,
     "seen": 1798098456.1362536,

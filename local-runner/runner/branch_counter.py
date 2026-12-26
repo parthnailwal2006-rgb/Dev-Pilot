@@ -35,15 +35,6 @@ from typing import Any
 
 BRANCH_CAP = 10
 
-_BRANCH_NODE_TYPES = (
-    ast.If,
-    ast.For,
-    ast.AsyncFor,
-    ast.While,
-    ast.ExceptHandler,
-    ast.IfExp,
-)
-
 
 class _ScopedBranchVisitor(ast.NodeVisitor):
     """Counts decision points without descending into nested callable/class scopes."""
@@ -149,22 +140,59 @@ def classify_python_source(
                 }
             ],
         }
+    except ValueError:
+        return {
+            "eligible": [],
+            "skipped": [
+                {
+                    "name": file_label,
+                    "line": 1,
+                    "branches": 0,
+                    "reason": "invalid_source",
+                }
+            ],
+        }
+    except RecursionError:
+        return {
+            "eligible": [],
+            "skipped": [
+                {
+                    "name": file_label,
+                    "line": 1,
+                    "branches": 0,
+                    "reason": "recursion_limit",
+                }
+            ],
+        }
 
     eligible: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            branches = count_function_branches(node)
-            entry: dict[str, Any] = {
-                "name": node.name,
-                "line": node.lineno,
-                "branches": branches,
-            }
-            if branches <= cap:
-                eligible.append(entry)
-            else:
-                entry["reason"] = f"exceeds_branch_cap ({branches} > {cap})"
-                skipped.append(entry)
+    try:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                branches = count_function_branches(node)
+                entry: dict[str, Any] = {
+                    "name": node.name,
+                    "line": node.lineno,
+                    "branches": branches,
+                }
+                if branches <= cap:
+                    eligible.append(entry)
+                else:
+                    entry["reason"] = f"exceeds_branch_cap ({branches} > {cap})"
+                    skipped.append(entry)
+    except RecursionError:
+        return {
+            "eligible": [],
+            "skipped": [
+                {
+                    "name": file_label,
+                    "line": 1,
+                    "branches": 0,
+                    "reason": "recursion_limit",
+                }
+            ],
+        }
 
     eligible.sort(key=lambda item: (item["line"], item["name"]))
     skipped.sort(key=lambda item: (item["line"], item["name"]))

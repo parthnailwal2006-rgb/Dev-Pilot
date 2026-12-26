@@ -26,6 +26,17 @@ from typing import Self
 
 DEFAULT_SANDBOX_BASE_NAME = "devpilot-sandboxes"
 
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
 
 def get_sandbox_base_dir() -> Path:
     """Return the canonical dedicated base directory for all job sandboxes."""
@@ -104,12 +115,21 @@ class SandboxWorkspace:
             raise ValueError(f"Absolute path blocked: {rel_path}")
         if PureWindowsPath(rel_path).drive:
             raise ValueError(f"Drive-qualified path blocked: {rel_path}")
+        if ":" in rel_path:
+            raise ValueError(f"Colon/ADS path blocked: {rel_path}")
 
         candidate_raw = Path(rel_path)
         if candidate_raw.is_absolute():
             raise ValueError(f"Absolute path blocked: {rel_path}")
         if ".." in candidate_raw.parts:
             raise ValueError(f"Path traversal blocked: {rel_path}")
+
+        for part in candidate_raw.parts:
+            if part in ("", "."):
+                continue
+            stem = part.split(".", 1)[0].rstrip(" ").upper()
+            if stem in _WINDOWS_RESERVED_NAMES:
+                raise ValueError(f"Reserved device name blocked: {rel_path}")
 
         # Walk intermediate components to reject symlinks before final resolution.
         current = self._root
@@ -131,6 +151,8 @@ class SandboxWorkspace:
         written: list[Path] = []
         for rel_path, content in files.items():
             target = self.resolve_safe_path(rel_path)
+            if target == self._root:
+                raise ValueError(f"Refusing to write directly to sandbox root: {rel_path}")
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.is_symlink():
                 raise ValueError(f"Refusing to write through symlink: {rel_path}")

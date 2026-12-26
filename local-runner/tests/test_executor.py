@@ -184,3 +184,49 @@ def test_timeout_explicitly_stops_and_removes_container() -> None:
     assert result.exit_code == -1
     assert any(cmd[:2] == ["docker", "stop"] for cmd in calls)
     assert any(cmd[:3] == ["docker", "rm", "-f"] for cmd in calls)
+
+
+def test_create_timeout_attempts_container_cleanup() -> None:
+    calls: list[list[str]] = []
+
+    def fake_control(cmd: list[str], timeout_s: float = 15) -> tuple[int, str, str]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", "create"]:
+            return -1, "", "Control command timed out after 30s."
+        return 0, "", ""
+
+    with (
+        patch("runner.container_manager.check_docker_available", return_value=(True, "29.0.0")),
+        patch("runner.container_manager._run_control_command", side_effect=fake_control),
+    ):
+        result = execute_container_lifecycle(
+            job_id="job-create-timeout",
+            create_args=["--network", "none"],
+            image="devpilot-py-runner:phase9",
+            command=["pytest"],
+            timeout_s=5,
+        )
+
+    assert result.status == "container_create_failed"
+    assert any(cmd[:3] == ["docker", "rm", "-f"] for cmd in calls)
+
+
+def test_load_trusted_image_rejects_non_dict_and_flag_like_values(tmp_path: Path) -> None:
+    from runner.executor import JOB_CONFIG, _load_trusted_image
+
+    spec = JOB_CONFIG["python_static"]
+    bad_json = tmp_path / "pinned_images.json"
+    bad_json.write_text('["not", "an", "object"]', encoding="utf-8")
+    with (
+        patch("runner.executor._PINNED_IMAGES_FILE", bad_json),
+        pytest.raises(ValueError, match="JSON object"),
+    ):
+        _load_trusted_image(spec)
+
+    flag_json = tmp_path / "pinned_images.json"
+    flag_json.write_text(
+        '{"python": "--privileged @sha256:' + "a" * 64 + '"}',
+        encoding="utf-8",
+    )
+    with patch("runner.executor._PINNED_IMAGES_FILE", flag_json):
+        assert _load_trusted_image(spec) == spec.default_image

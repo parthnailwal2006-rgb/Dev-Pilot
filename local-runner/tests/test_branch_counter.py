@@ -107,3 +107,11 @@ def test_syntax_error_is_skipped_gracefully(tmp_path: Path) -> None:
 def test_negative_cap_rejected() -> None:
     with pytest.raises(ValueError, match="non-negative"):
         classify_python_source("def f(): pass\n", cap=-1)
+
+
+def test_nul_byte_source_is_skipped_gracefully() -> None:
+    result = classify_python_source("def f():\x00 pass\n", file_label="nul.py")
+    assert result["eligible"] == []
+    assert len(result["skipped"]) == 1
+    assert result["skipped"][0]["name"] == "nul.py"
+    assert result["skipped"][0]["reason"] in {"syntax_error", "invalid_source"}

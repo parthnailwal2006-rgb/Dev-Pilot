@@ -272,11 +272,17 @@ def execute_container_lifecycle(
         *command,
     ]
 
-    created = False
+    may_exist = False
     try:
         # 1. CREATE
-        create_code, _, create_stderr = _run_control_command(create_cmd, timeout_s=30)
+        try:
+            create_code, _, create_stderr = _run_control_command(create_cmd, timeout_s=30)
+        except Exception:
+            may_exist = True
+            raise
         if create_code != 0:
+            if "timed out" in create_stderr.lower():
+                may_exist = True
             if _is_daemon_unavailable_error(create_stderr):
                 return ContainerResult(
                     job_id=job_id,
@@ -309,7 +315,7 @@ def execute_container_lifecycle(
                 error_code="CONTAINER_CREATE_FAILED",
                 duration_ms=_elapsed_ms(),
             )
-        created = True
+        may_exist = True
 
         # 2. START
         start_code, _, start_stderr = _run_control_command(
@@ -410,6 +416,6 @@ def execute_container_lifecycle(
             duration_ms=_elapsed_ms(),
         )
     finally:
-        # 6. REMOVE unconditionally if container creation succeeded (or may have).
-        if created:
+        # 6. REMOVE unconditionally if container creation succeeded or may have.
+        if may_exist:
             _remove_container(container_name)

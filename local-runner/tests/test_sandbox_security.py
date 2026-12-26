@@ -40,6 +40,9 @@ def test_validate_root_rejects_cleaned_workspace(tmp_path: Path) -> None:
         "\\Windows\\System32\\cmd.exe",
         "C:\\Users\\admin\\.ssh\\id_rsa",
         "file\x00.py",
+        "app.py:stream",
+        "CON",
+        "subdir/NUL.txt",
         "",
     ],
 )
