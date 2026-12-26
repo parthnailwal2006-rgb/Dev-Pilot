@@ -243,28 +243,39 @@ async def test_patch_nodes_report_truncation_in_execution_limitations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     valid_diff = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2"
-    monkeypatch.setattr(
-        fix_generator,
-        "invoke_chat",
-        AsyncMock(return_value=(PatchOutput(status="patch_generated", unified_diff=valid_diff), {})),
-    )
+    invoke_mock = AsyncMock(return_value=(PatchOutput(status="patch_generated", unified_diff=valid_diff), {}))
+    monkeypatch.setattr(fix_generator, "invoke_chat", invoke_mock)
+
+    # Whole-chunk packing keeps complete chunks and drops trailing chunks without cutting mid-function
+    two_chunks = f"{'a' * 4000}\n\n---\n\n{'b' * 3000}"
     many_findings = [{"severity": "high", "title": f"Bug {i}"} for i in range(12)]
     fix_res = await fix_generator.fix_generator_node(
         {
             "user_request": "Fix all bugs",
-            "retrieved_context_summary": "a" * 6500,
+            "retrieved_context_summary": two_chunks,
             "findings": many_findings,
         }
     )
     assert fix_res["proposed_patch_status"] == "patch_generated"
     assert any("10 of 12" in note for note in fix_res["execution_limitations"])
-    assert any("6500 to 6000" in note for note in fix_res["execution_limitations"])
+    assert any("top 1 of 2 complete code chunks" in note for note in fix_res["execution_limitations"])
 
-    monkeypatch.setattr(
-        documentation,
-        "invoke_chat",
-        AsyncMock(return_value=(PatchOutput(status="no_changes", unified_diff=""), {})),
+    # Oversized single chunk #1 stops instead of sending truncated code to the LLM
+    invoke_mock.reset_mock()
+    oversized_res = await fix_generator.fix_generator_node(
+        {
+            "user_request": "Fix huge function",
+            "retrieved_context_summary": "a" * 6500,
+            "findings": [{"severity": "high", "title": "Bug"}],
+        }
     )
+    assert oversized_res["proposed_patch_status"] == "no_changes"
+    assert oversized_res["proposed_patch_diff"] == ""
+    assert invoke_mock.await_count == 0
+    assert any("narrow your prompt" in note for note in oversized_res["execution_limitations"])
+
+    doc_invoke = AsyncMock(return_value=(PatchOutput(status="no_changes", unified_diff=""), {}))
+    monkeypatch.setattr(documentation, "invoke_chat", doc_invoke)
     doc_res = await documentation.documentation_node(
         {
             "user_request": "Update docs",
@@ -272,4 +283,44 @@ async def test_patch_nodes_report_truncation_in_execution_limitations(
         }
     )
     assert doc_res["doc_patch_status"] == "no_changes"
-    assert any("4500 to 4000" in note for note in doc_res["execution_limitations"])
+    assert doc_invoke.await_count == 0
+    assert any("narrow your prompt" in note for note in doc_res["execution_limitations"])
+
+
+@pytest.mark.asyncio
+async def test_aggregate_report_node_deduplicates_findings_safely() -> None:
+    result = await manager.aggregate_report_node(
+        {
+            "verification_status": "failed",
+            "findings": [
+                {
+                    "title": "test_div failed",
+                    "category": "verified_failure",
+                    "source_tool": "pytest",
+                    "file_path": "tests/test_math.py",
+                    "line_start": 10,
+                    "evidence_verified": True,
+                },
+                {
+                    "title": "test_div failed",
+                    "category": "verified_failure",
+                    "source_tool": "pytest",
+                    "file_path": "tests/test_math.py",
+                    "line_start": 10,
+                    "evidence_verified": True,
+                },
+                {
+                    # Same title, different line -> must NOT be deduplicated
+                    "title": "test_div failed",
+                    "category": "verified_failure",
+                    "source_tool": "pytest",
+                    "file_path": "tests/test_math.py",
+                    "line_start": 25,
+                    "evidence_verified": True,
+                },
+            ],
+        }
+    )
+    report = result["final_report"]
+    assert report["verification_status"] == "failed"
+    assert len(report["verified_failures"]) == 2

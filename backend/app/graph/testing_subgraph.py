@@ -1,0 +1,321 @@
+import asyncio
+import hashlib
+from typing import Any, Literal
+
+from langgraph.graph import END, START, StateGraph
+from psycopg.types.json import Jsonb
+
+from app.db.pool import get_pool
+from app.graph.state import DevPilotState
+from app.ws.hub import hub
+
+MAX_TESTING_ITERS = 3
+POLL_MAX_ATTEMPTS = 60
+POLL_INTERVAL_SECONDS = 2.0
+
+# Map execution job types to canonical tool names accepted by manager.py::_classify_finding()
+_JOB_TOOL_MAP: dict[str, tuple[str, str, bool]] = {
+    "python_static": ("static_finding", "ruff", False),
+    "python_test": ("verified_failure", "pytest", True),
+    "python_concolic": ("verified_failure", "crosshair", True),
+}
+
+TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
+VerificationStatus = Literal["verified", "failed", "incomplete", "not_run"]
+
+
+def compute_patch_hash(patch_diff: str) -> str:
+    """Short deterministic SHA-256 hash so replayed iterations with a new patch get a new job key."""
+    return hashlib.sha256((patch_diff or "").encode("utf-8")).hexdigest()[:12]
+
+
+def compute_verification_status(
+    *,
+    requested: int,
+    executed: int,
+    failed: int,
+    skipped: int,
+    timed_out: bool,
+    infra_errors: int,
+) -> VerificationStatus:
+    """Explicitly separate verified passing runs from failed, incomplete, or not-run verification."""
+    if requested <= 0 or executed == 0:
+        return "not_run"
+    if failed > 0:
+        return "failed"
+    if timed_out or skipped > 0 or infra_errors > 0 or executed < requested:
+        return "incomplete"
+    return "verified"
+
+
+def _interpret_completed_job(
+    job_id: str,
+    job_type: str,
+    result_data: dict[str, Any],
+    iteration: int | None,
+) -> tuple[bool, dict[str, Any] | None]:
+    """Distinguish a completed Docker job's execution status from its actual test/lint outcome.
+
+    Returns `(outcome_passed, optional_finding)`.
+    """
+    passed_flag = result_data.get("passed")
+    exit_code = result_data.get("exit_code")
+    failed_count = result_data.get("failed_count", 0)
+
+    has_failure = (
+        passed_flag is False
+        or (isinstance(exit_code, int) and exit_code != 0)
+        or (isinstance(failed_count, int) and failed_count > 0)
+    )
+    if not has_failure:
+        return True, None
+
+    category, default_tool, default_verified = _JOB_TOOL_MAP.get(
+        job_type, ("llm_hypothesis", job_type, False)
+    )
+    tool_name = str(result_data.get("tool") or default_tool).strip().lower()
+    evidence = str(result_data.get("stderr") or result_data.get("summary") or result_data.get("stdout") or "")[:500]
+    finding: dict[str, Any] = {
+        "id": f"{job_id}:{tool_name}",
+        "category": category,
+        "severity": "high" if category == "verified_failure" else "medium",
+        "title": str(result_data.get("title") or f"{job_type} reported failures"),
+        "file_path": str(result_data.get("file_path") or ""),
+        "line_start": result_data.get("line_start") if isinstance(result_data.get("line_start"), int) else None,
+        "source_tool": tool_name,
+        "rule_id": result_data.get("rule_id"),
+        "evidence": evidence,
+        "evidence_verified": default_verified,
+        "suggested_fix": None,
+    }
+    if iteration is not None:
+        finding["iteration"] = iteration
+    return False, finding
+
+
+async def _is_run_cancelled(run_id: str) -> bool:
+    async with get_pool().connection() as conn, conn.cursor() as cur:
+        await cur.execute("SELECT status FROM runs WHERE id = %s;", (run_id,))
+        row = await cur.fetchone()
+    return row is not None and row[0] == "cancelled"
+
+
+async def _enqueue_and_poll_jobs(
+    state: DevPilotState,
+    job_types: list[str],
+    key_prefix: str,
+    patch_diff: str,
+    iteration: int | None = None,
+) -> dict[str, Any]:
+    """Enqueue idempotent Docker jobs in Neon, always re-SELECT all IDs, and poll with timeout tracking."""
+    run_id = state["run_id"]
+    patch_hash = compute_patch_hash(patch_diff)
+    idempotency_keys = [f"{run_id}:{key_prefix}:{jt}:{patch_hash}" for jt in job_types]
+    payload = {
+        "full_name": state.get("full_name", ""),
+        "commit_sha": state.get("commit_sha", ""),
+        "patch_diff": patch_diff,
+        "patch_hash": patch_hash,
+    }
+
+    async with get_pool().connection() as conn, conn.transaction(), conn.cursor() as cur:
+        for jt, idem in zip(job_types, idempotency_keys, strict=True):
+            await cur.execute(
+                """
+                INSERT INTO execution_jobs (run_id, idempotency_key, job_type, payload_json)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (idempotency_key) DO NOTHING;
+                """,
+                (run_id, idem, jt, Jsonb(payload)),
+            )
+        # Always fetch ALL requested job IDs (fixes partial idempotency conflicts)
+        await cur.execute(
+            "SELECT id FROM execution_jobs WHERE run_id = %s AND idempotency_key = ANY(%s);",
+            (run_id, idempotency_keys),
+        )
+        job_ids = [str(r[0]) for r in await cur.fetchall()]
+
+    requested = len(job_types)
+    if not job_ids:
+        return {
+            "findings": [],
+            "errors": [{"code": "JOB_ENQUEUE_FAILED", "message": f"No jobs found for {key_prefix}."}],
+            "limitations": [f"Failed to enqueue {key_prefix} Docker jobs."],
+            "executed": 0,
+            "passed": 0,
+            "failed": 0,
+            "skipped": requested,
+            "timed_out": False,
+            "infra_errors": requested,
+            "verification_status": "not_run",
+        }
+
+    runner_online = await hub.notify_runner({"type": "job.available", "run_id": run_id})
+    if not runner_online:
+        return {
+            "findings": [],
+            "errors": [],
+            "limitations": [f"Local Docker runner is offline; {key_prefix} checks skipped."],
+            "executed": 0,
+            "passed": 0,
+            "failed": 0,
+            "skipped": requested,
+            "timed_out": False,
+            "infra_errors": 0,
+            "verification_status": "not_run",
+        }
+
+    rows: list[tuple[Any, ...]] = []
+    timed_out = True
+    cancelled = False
+    for _ in range(POLL_MAX_ATTEMPTS):
+        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+        if await _is_run_cancelled(run_id):
+            cancelled = True
+            timed_out = False
+            break
+        async with get_pool().connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                SELECT id, job_type, status, result_json, error_code
+                FROM execution_jobs
+                WHERE run_id = %s AND id = ANY(%s::uuid[]);
+                """,
+                (run_id, job_ids),
+            )
+            rows = await cur.fetchall()
+        if len(rows) == len(job_ids) and all(r[2] in TERMINAL_JOB_STATUSES for r in rows):
+            timed_out = False
+            break
+
+    findings: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    limitations: list[str] = []
+    executed = passed = failed = infra_errors = 0
+
+    if cancelled:
+        limitations.append(f"Run cancelled during {key_prefix} execution polling.")
+        return {
+            "findings": [],
+            "errors": [],
+            "limitations": limitations,
+            "executed": 0,
+            "passed": 0,
+            "failed": 0,
+            "skipped": requested,
+            "timed_out": False,
+            "infra_errors": 0,
+            "verification_status": "incomplete",
+        }
+
+    for row in rows:
+        job_id, job_type, job_status, result_json, error_code = row
+        if job_status == "completed":
+            executed += 1
+            result_data = result_json if isinstance(result_json, dict) else {}
+            ok, finding = _interpret_completed_job(str(job_id), str(job_type), result_data, iteration)
+            if ok:
+                passed += 1
+            else:
+                failed += 1
+                if finding is not None:
+                    findings.append(finding)
+        elif job_status in {"failed", "expired", "cancelled"}:
+            # Infrastructure failure is NOT a code defect finding
+            infra_errors += 1
+            code = str(error_code or f"JOB_{str(job_status).upper()}")
+            msg = f"Execution job '{job_type}' ended with status '{job_status}' ({code})."
+            errors.append({"code": code, "message": msg, "job_id": str(job_id), "job_type": str(job_type)})
+            limitations.append(msg)
+
+    unresolved = max(0, len(job_ids) - executed - infra_errors)
+    if timed_out:
+        limitations.append(
+            f"Execution polling timed out for {key_prefix}; {unresolved} job(s) remain unresolved."
+        )
+
+    skipped = max(0, requested - executed)
+    status = compute_verification_status(
+        requested=requested,
+        executed=executed,
+        failed=failed,
+        skipped=skipped,
+        timed_out=timed_out,
+        infra_errors=infra_errors,
+    )
+    return {
+        "findings": findings,
+        "errors": errors,
+        "limitations": limitations,
+        "executed": executed,
+        "passed": passed,
+        "failed": failed,
+        "skipped": skipped,
+        "timed_out": timed_out,
+        "infra_errors": infra_errors,
+        "verification_status": status,
+    }
+
+
+async def static_scan_job_node(state: DevPilotState) -> dict[str, Any]:
+    """Run deterministic Docker static analysis BEFORE bug_detection & code_review (architecture.md)."""
+    outcome = await _enqueue_and_poll_jobs(
+        state=state,
+        job_types=["python_static"],
+        key_prefix="pre-scan",
+        patch_diff="",
+        iteration=0,
+    )
+    out: dict[str, Any] = {"findings": outcome["findings"]}
+    if outcome["limitations"]:
+        out["execution_limitations"] = outcome["limitations"]
+    if outcome["errors"]:
+        out["errors"] = outcome["errors"]
+    return out
+
+
+async def run_testing_cycle(state: DevPilotState) -> dict[str, Any]:
+    """Re-run static, dynamic, and optional concolic checks on the patched code in Docker."""
+    current = dict(state.get("test_summary") or {})
+    iteration = int(current.get("iteration", 0)) + 1
+    job_types = ["python_static", "python_test"]
+    if state.get("run_concolic", True):
+        job_types.append("python_concolic")
+
+    outcome = await _enqueue_and_poll_jobs(
+        state=state,
+        job_types=job_types,
+        key_prefix=f"iter-{iteration}",
+        patch_diff=state.get("proposed_patch_diff", ""),
+        iteration=iteration,
+    )
+    current.update(
+        {
+            "executed": outcome["executed"],
+            "passed": outcome["passed"],
+            "failed": outcome["failed"],
+            "skipped": outcome["skipped"],
+            "infra_errors": outcome["infra_errors"],
+            "timed_out": outcome["timed_out"],
+            "verification_status": outcome["verification_status"],
+            "iteration": iteration,
+        }
+    )
+    out: dict[str, Any] = {
+        "test_summary": current,
+        "verification_status": outcome["verification_status"],
+        "findings": outcome["findings"],
+    }
+    if outcome["limitations"]:
+        out["execution_limitations"] = outcome["limitations"]
+    if outcome["errors"]:
+        out["errors"] = outcome["errors"]
+    return out
+
+
+def build_testing_subgraph():
+    builder = StateGraph(DevPilotState)
+    builder.add_node("run_testing_cycle", run_testing_cycle)
+    builder.add_edge(START, "run_testing_cycle")
+    builder.add_edge("run_testing_cycle", END)
+    return builder.compile()

@@ -150,6 +150,20 @@ def _classify_finding(raw: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     return finding, warning
 
 
+def _finding_dedup_key(finding: dict[str, Any]) -> tuple[str, str, str, int | None, str, str]:
+    """Stable deduplication key preserving distinct failures that share only a title."""
+    line_raw = finding.get("line_start")
+    line_val = int(line_raw) if isinstance(line_raw, int) else None
+    return (
+        str(finding.get("source_tool") or "").strip().lower(),
+        str(finding.get("category") or "").strip().lower(),
+        str(finding.get("file_path") or "").strip(),
+        line_val,
+        str(finding.get("rule_id") or "").strip(),
+        str(finding.get("title") or "").strip(),
+    )
+
+
 async def aggregate_report_node(state: dict[str, Any]) -> dict[str, Any]:
     raw_findings = state.get("findings") or []
     limitations = list(state.get("execution_limitations") or [])
@@ -157,11 +171,16 @@ async def aggregate_report_node(state: dict[str, Any]) -> dict[str, Any]:
     verified_failures: list[dict[str, Any]] = []
     static_findings: list[dict[str, Any]] = []
     llm_hypotheses: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, str, int | None, str, str]] = set()
 
     for raw in raw_findings:
         if not isinstance(raw, dict):
             continue
         finding, warning = _classify_finding(raw)
+        key = _finding_dedup_key(finding)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
         if warning:
             limitations.append(warning)
         if finding["category"] == "verified_failure":
@@ -171,11 +190,14 @@ async def aggregate_report_node(state: dict[str, Any]) -> dict[str, Any]:
         else:
             llm_hypotheses.append(finding)
 
+    test_summary = state.get("test_summary") or {}
+    verification_status = str(state.get("verification_status") or test_summary.get("verification_status") or "not_run")
     report = {
+        "verification_status": verification_status,
         "verified_failures": verified_failures,
         "static_findings": static_findings,
         "llm_hypotheses": llm_hypotheses,
-        "test_summary": state.get("test_summary", {}),
+        "test_summary": test_summary,
         "concolic_summary": state.get("concolic_summary", {}),
         "execution_limitations": limitations,
         "remaining_risks": [

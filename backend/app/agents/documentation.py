@@ -2,26 +2,48 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.agents.context_packing import pack_context_chunks
 from app.agents.schemas import PatchOutput
 from app.gateway.gateway import invoke_chat
 
+MAX_DOC_CONTEXT_CHARS = 4000
+MAX_DOC_PATCH_CHARS = 3000
+
 
 async def documentation_node(state: dict[str, Any]) -> dict[str, Any]:
-    context = str(state.get("retrieved_context_summary") or "")
-    limitations: list[str] = []
-    if len(context) > 4000:
-        limitations.append(
-            f"Documentation agent truncated code context from {len(context)} to 4000 characters."
-        )
+    raw_context = str(state.get("retrieved_context_summary") or "")
+    packed_context, limitations, too_large = pack_context_chunks(
+        raw_context,
+        max_chars=MAX_DOC_CONTEXT_CHARS,
+        agent_name="Documentation agent",
+    )
+    if too_large:
+        return {
+            "doc_patch_diff": "",
+            "doc_patch_status": "no_changes",
+            "execution_limitations": limitations,
+        }
+
+    patch_diff = str(state.get("proposed_patch_diff") or "").strip()
+    patch_block = ""
+    if patch_diff:
+        if len(patch_diff) > MAX_DOC_PATCH_CHARS:
+            limitations.append(
+                f"Documentation agent truncated proposed patch diff from {len(patch_diff)} to {MAX_DOC_PATCH_CHARS} characters."
+            )
+            patch_diff = patch_diff[:MAX_DOC_PATCH_CHARS]
+        patch_block = f"\n\nApproved/Proposed Code Patch:\n{patch_diff}"
+
     messages = [
         SystemMessage(
             content=(
                 "You are DevPilot's Documentation Agent. Produce a concise unified diff updating "
-                "README or technical docs. Set status='no_changes' if no doc update is needed."
+                "README or technical docs to reflect the request and any code patch. "
+                "Set status='no_changes' if no doc update is needed."
             )
         ),
         HumanMessage(
-            content=f"Request: {state.get('user_request', '')}\n\nSummary:\n{context[:4000]}"
+            content=f"Request: {state.get('user_request', '')}\n\nSummary:\n{packed_context}{patch_block}"
         ),
     ]
     patch, _ = await invoke_chat(messages, role_tier="fast", schema=PatchOutput)

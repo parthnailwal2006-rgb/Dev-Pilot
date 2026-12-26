@@ -3,8 +3,11 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.agents.context_packing import pack_context_chunks
 from app.agents.schemas import PatchOutput
 from app.gateway.gateway import invoke_chat
+
+MAX_FIX_CONTEXT_CHARS = 6000
 
 
 async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
@@ -13,23 +16,30 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
     Uses `role_tier="code"` and returns explicit `proposed_patch_status` so downstream
     HITL approval logic distinguishes "no_changes" from "generation_failed".
     """
-    context = str(state.get("retrieved_context_summary") or "").strip()
+    raw_context = str(state.get("retrieved_context_summary") or "").strip()
     findings = state.get("findings") or []
     actionable = [
         f for f in findings
         if isinstance(f, dict) and f.get("severity") in {"critical", "high", "medium", "low"}
     ]
-    if not context or not actionable:
+    if not raw_context or not actionable:
         return {"proposed_patch_diff": "", "proposed_patch_status": "no_changes"}
 
-    limitations: list[str] = []
+    packed_context, limitations, too_large = pack_context_chunks(
+        raw_context,
+        max_chars=MAX_FIX_CONTEXT_CHARS,
+        agent_name="Fix generator",
+    )
+    if too_large:
+        return {
+            "proposed_patch_diff": "",
+            "proposed_patch_status": "no_changes",
+            "execution_limitations": limitations,
+        }
+
     if len(actionable) > 10:
         limitations.append(
             f"Fix generator evaluated the first 10 of {len(actionable)} actionable findings."
-        )
-    if len(context) > 6000:
-        limitations.append(
-            f"Fix generator truncated code context from {len(context)} to 6000 characters."
         )
 
     findings_text = json.dumps(actionable[:10], indent=2)
@@ -43,7 +53,7 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
             )
         ),
         HumanMessage(
-            content=f"Request: {state.get('user_request', '')}\n\nFindings:\n{findings_text}\n\nCode Context:\n{context[:6000]}"
+            content=f"Request: {state.get('user_request', '')}\n\nFindings:\n{findings_text}\n\nCode Context:\n{packed_context}"
         ),
     ]
     patch, _ = await invoke_chat(messages, role_tier="code", schema=PatchOutput)
