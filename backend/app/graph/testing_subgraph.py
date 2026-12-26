@@ -147,11 +147,21 @@ async def _enqueue_and_poll_jobs(
             "skipped": requested,
             "timed_out": False,
             "infra_errors": requested,
+            "cancelled": False,
             "verification_status": "not_run",
         }
 
     runner_online = await hub.notify_runner({"type": "job.available", "run_id": run_id})
     if not runner_online:
+        async with get_pool().connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                UPDATE execution_jobs
+                SET status = 'cancelled', updated_at = NOW()
+                WHERE run_id = %s AND id = ANY(%s::uuid[]) AND status = 'pending';
+                """,
+                (run_id, job_ids),
+            )
         return {
             "findings": [],
             "errors": [],
@@ -162,6 +172,7 @@ async def _enqueue_and_poll_jobs(
             "skipped": requested,
             "timed_out": False,
             "infra_errors": 0,
+            "cancelled": False,
             "verification_status": "not_run",
         }
 
@@ -205,6 +216,7 @@ async def _enqueue_and_poll_jobs(
             "skipped": requested,
             "timed_out": False,
             "infra_errors": 0,
+            "cancelled": True,
             "verification_status": "incomplete",
         }
 
@@ -253,6 +265,7 @@ async def _enqueue_and_poll_jobs(
         "skipped": skipped,
         "timed_out": timed_out,
         "infra_errors": infra_errors,
+        "cancelled": False,
         "verification_status": status,
     }
 
@@ -267,6 +280,8 @@ async def static_scan_job_node(state: DevPilotState) -> dict[str, Any]:
         iteration=0,
     )
     out: dict[str, Any] = {"findings": outcome["findings"]}
+    if outcome.get("cancelled"):
+        out["cancelled"] = True
     if outcome["limitations"]:
         out["execution_limitations"] = outcome["limitations"]
     if outcome["errors"]:
@@ -306,6 +321,8 @@ async def run_testing_cycle(state: DevPilotState) -> dict[str, Any]:
         "verification_status": outcome["verification_status"],
         "findings": outcome["findings"],
     }
+    if outcome.get("cancelled"):
+        out["cancelled"] = True
     if outcome["limitations"]:
         out["execution_limitations"] = outcome["limitations"]
     if outcome["errors"]:

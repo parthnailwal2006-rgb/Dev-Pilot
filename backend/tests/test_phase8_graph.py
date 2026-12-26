@@ -318,3 +318,257 @@ async def test_create_pr_node_returns_existing_pr_url_idempotently(
     res = await main_graph.create_pr_node({"run_id": str(uuid4()), "pr_approval_status": "approved"})
     assert res == {"pr_url": "https://github.com/owner/repo/pull/42"}
     assert mcp_mock.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_fix_generator_prioritizes_newest_verified_failure_over_older_findings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents import fix_generator
+    from app.agents.schemas import PatchOutput
+
+    captured: dict = {}
+
+    async def fake_invoke(messages, role_tier, schema):
+        captured["human"] = messages[1].content
+        return PatchOutput(unified_diff="", status="no_changes", summary=""), {}
+
+    monkeypatch.setattr(fix_generator, "invoke_chat", fake_invoke)
+    findings = [
+        {"category": "llm_hypothesis", "severity": "low", "title": f"old-{i}", "source_tool": "bug_detection_agent"}
+        for i in range(11)
+    ]
+    findings.append(
+        {
+            "category": "verified_failure",
+            "severity": "high",
+            "title": "pytest boom iter-2",
+            "source_tool": "pytest",
+            "iteration": 2,
+        }
+    )
+    await fix_generator.fix_generator_node(
+        {
+            "user_request": "Fix test failure",
+            "retrieved_context_summary": "def f(): return 1",
+            "findings": findings,
+        }
+    )
+    assert "pytest boom iter-2" in captured["human"]
+
+
+@pytest.mark.asyncio
+async def test_run_testing_cycle_propagates_cancelled_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        testing_subgraph,
+        "_enqueue_and_poll_jobs",
+        AsyncMock(
+            return_value={
+                "findings": [],
+                "errors": [],
+                "limitations": ["cancelled"],
+                "executed": 0,
+                "passed": 0,
+                "failed": 0,
+                "skipped": 2,
+                "timed_out": False,
+                "infra_errors": 0,
+                "cancelled": True,
+                "verification_status": "incomplete",
+            }
+        ),
+    )
+    out = await testing_subgraph.run_testing_cycle(
+        {"run_id": str(uuid4()), "proposed_patch_diff": "--- a/x.py\n+++ b/x.py\n-1\n+2"}
+    )
+    assert out["cancelled"] is True
+    assert main_graph._route_approval(out) == main_graph.END
+
+
+@pytest.mark.asyncio
+async def test_enqueue_and_poll_cancels_pending_jobs_when_runner_offline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed_sql: list[str] = []
+    job_id = str(uuid4())
+
+    class _TrackingCursor:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, sql, *args, **kwargs):
+            executed_sql.append(sql)
+
+        async def fetchall(self):
+            return [(job_id,)]
+
+    class _TrackingConn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def transaction(self):
+            return self
+
+        def cursor(self):
+            return _TrackingCursor()
+
+    class _TrackingPool:
+        def connection(self):
+            return _TrackingConn()
+
+    monkeypatch.setattr(testing_subgraph, "get_pool", lambda: _TrackingPool())
+    monkeypatch.setattr(testing_subgraph.hub, "notify_runner", AsyncMock(return_value=False))
+
+    out = await testing_subgraph._enqueue_and_poll_jobs(
+        state={"run_id": str(uuid4())},
+        job_types=["python_static"],
+        key_prefix="pre-scan",
+        patch_diff="",
+        iteration=0,
+    )
+    assert out["verification_status"] == "not_run"
+    assert any("SET status = 'cancelled'" in sql for sql in executed_sql)
+
+
+@pytest.mark.asyncio
+async def test_decide_approval_confirm_pr_rejects_concurrent_duplicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import BackgroundTasks
+
+    from app.api import runs
+    from app.core.errors import AppError
+
+    class _SeqCursor:
+        def __init__(self, rows):
+            self._rows = rows
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, *args, **kwargs):
+            return None
+
+        async def fetchone(self):
+            return self._rows.pop(0) if self._rows else None
+
+    class _SeqConn:
+        def __init__(self, rows):
+            self._rows = rows
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def cursor(self):
+            return _SeqCursor(self._rows)
+
+    class _SeqPool:
+        def __init__(self):
+            self.rows = [("thread-1", "awaiting_doc_consent", None, "main"), None]
+
+        def connection(self):
+            return _SeqConn(self.rows)
+
+    pool = _SeqPool()
+    monkeypatch.setattr(runs, "get_pool", lambda: pool)
+    bg = BackgroundTasks()
+    with pytest.raises(AppError) as exc_info:
+        await runs.decide_approval(
+            run_id=uuid4(),
+            body=ApprovalDecisionRequest(decision="approve", stage="confirm_pr"),
+            background_tasks=bg,
+            session={"user_id": str(uuid4())},
+        )
+    assert exc_info.value.code == "INVALID_STAGE"
+    assert exc_info.value.status_code == 409
+    assert len(bg.tasks) == 0
+
+
+@pytest.mark.asyncio
+async def test_execute_run_marks_whitespace_only_patch_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from app.api import runs
+
+    executed_sql: list[str] = []
+
+    class _FakeGraph:
+        async def ainvoke(self, *args, **kwargs):
+            return {"proposed_patch_diff": "   \n  ", "final_report": None}
+
+    @asynccontextmanager
+    async def fake_lock(_tid):
+        yield
+
+    class _SqlCursor:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, sql, *args, **kwargs):
+            executed_sql.append(sql)
+
+    class _SqlConn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def cursor(self):
+            return _SqlCursor()
+
+    class _SqlPool:
+        def connection(self):
+            return _SqlConn()
+
+    monkeypatch.setattr(runs, "acquire_thread_lock", fake_lock)
+    monkeypatch.setattr(runs, "get_compiled_graph", lambda: _FakeGraph())
+    monkeypatch.setattr(runs, "get_pool", lambda: _SqlPool())
+
+    await runs._execute_run({"run_id": str(uuid4())}, "thread-1")
+    assert any("SET status = 'completed'" in sql for sql in executed_sql)
+
+
+@pytest.mark.asyncio
+async def test_resume_run_marks_failed_when_create_pr_returns_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from app.api import runs
+
+    class _FakeGraph:
+        async def ainvoke(self, *args, **kwargs):
+            return {"errors": [{"code": "EMPTY_PATCH", "message": "No patch diff to commit."}]}
+
+    @asynccontextmanager
+    async def fake_lock(_tid):
+        yield
+
+    mark_failed = AsyncMock()
+    monkeypatch.setattr(runs, "acquire_thread_lock", fake_lock)
+    monkeypatch.setattr(runs, "get_compiled_graph", lambda: _FakeGraph())
+    monkeypatch.setattr(runs, "_mark_run_failed", mark_failed)
+
+    await runs._resume_run(str(uuid4()), "thread-1", "approve")
+    assert mark_failed.await_count == 1
+    assert mark_failed.await_args.args[1] == "EMPTY_PATCH"

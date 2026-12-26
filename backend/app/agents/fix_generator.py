@@ -8,6 +8,21 @@ from app.agents.schemas import PatchOutput
 from app.gateway.gateway import invoke_chat
 
 MAX_FIX_CONTEXT_CHARS = 6000
+_CATEGORY_PRIORITY = {"verified_failure": 0, "static_finding": 1, "llm_hypothesis": 2}
+_SEVERITY_PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+
+def _finding_priority(finding: dict[str, Any]) -> tuple[int, int, int]:
+    """Rank verified test failures (newest iteration first) ahead of static/LLM findings."""
+    category = str(finding.get("category") or "llm_hypothesis")
+    severity = str(finding.get("severity") or "low")
+    raw_iter = finding.get("iteration")
+    iteration = int(raw_iter) if isinstance(raw_iter, int) else 0
+    return (
+        _CATEGORY_PRIORITY.get(category, 3),
+        -iteration,
+        _SEVERITY_PRIORITY.get(severity, 4),
+    )
 
 
 async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
@@ -18,10 +33,13 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
     """
     raw_context = str(state.get("retrieved_context_summary") or "").strip()
     findings = state.get("findings") or []
-    actionable = [
-        f for f in findings
-        if isinstance(f, dict) and f.get("severity") in {"critical", "high", "medium", "low"}
-    ]
+    actionable = sorted(
+        (
+            f for f in findings
+            if isinstance(f, dict) and f.get("severity") in _SEVERITY_PRIORITY
+        ),
+        key=_finding_priority,
+    )
     if not raw_context or not actionable:
         return {"proposed_patch_diff": "", "proposed_patch_status": "no_changes"}
 

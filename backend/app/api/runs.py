@@ -88,7 +88,7 @@ async def _execute_run(initial_state: dict, thread_id: str) -> None:
                     (Jsonb(final_report), run_id),
                 )
         # Mark read-only / no-patch runs completed when graph finishes without pausing
-        if not result.get("__interrupt__") and not result.get("proposed_patch_diff"):
+        if not result.get("__interrupt__") and not (result.get("proposed_patch_diff") or "").strip():
             async with get_pool().connection() as conn, conn.cursor() as cur:
                 await cur.execute(
                     "UPDATE runs SET status = 'completed', updated_at = NOW() WHERE id = %s AND status NOT IN ('cancelled', 'failed', 'completed');",
@@ -107,11 +107,19 @@ async def _resume_run(run_id: str, thread_id: str, decision: str) -> None:
                 Command(resume={"decision": decision}),
                 config={"configurable": {"thread_id": thread_id}},
             )
-        if decision == "reject" and not result.get("__interrupt__"):
-            async with get_pool().connection() as conn, conn.cursor() as cur:
-                await cur.execute(
-                    "UPDATE runs SET status = 'completed', updated_at = NOW() WHERE id = %s AND status NOT IN ('cancelled', 'failed');",
-                    (run_id,),
+        if not result.get("__interrupt__"):
+            if decision == "reject":
+                async with get_pool().connection() as conn, conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE runs SET status = 'completed', updated_at = NOW() WHERE id = %s AND status NOT IN ('cancelled', 'failed');",
+                        (run_id,),
+                    )
+            elif not result.get("pr_url") and result.get("errors"):
+                first_err = result["errors"][0] if isinstance(result["errors"][0], dict) else {}
+                await _mark_run_failed(
+                    run_id,
+                    str(first_err.get("code") or "PR_CREATION_FAILED"),
+                    str(first_err.get("message") or "Pull Request creation did not complete."),
                 )
     except Exception as exc:
         logger.exception("Run resume failed for run_id=%s", run_id)
@@ -318,9 +326,11 @@ async def decide_approval(
         new_run_status = "running" if body.decision == "approve" else "completed"
         async with get_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                "UPDATE runs SET status = %s, updated_at = NOW() WHERE id = %s AND status = 'awaiting_doc_consent';",
+                "UPDATE runs SET status = %s, updated_at = NOW() WHERE id = %s AND status = 'awaiting_doc_consent' RETURNING id;",
                 (new_run_status, run_id_str),
             )
+            if await cur.fetchone() is None:
+                raise AppError("INVALID_STAGE", "Run is no longer awaiting PR/doc confirmation.", 409)
         background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision)
         return {"run_id": run_id_str, "stage": "confirm_pr", "doc_pr_consent": "approved" if body.decision == "approve" else "rejected"}
 
@@ -371,7 +381,7 @@ async def decide_approval(
 
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET status = %s, updated_at = NOW() WHERE id = %s;",
+            "UPDATE runs SET status = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
             (next_run_status, run_id_str),
         )
     background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision)
