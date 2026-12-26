@@ -1,0 +1,31 @@
+# DevPilot Phase 9 Python analysis & testing image.
+# Base image pinned by verified multi-arch manifest digest (Docker Hub: python:3.11-slim).
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
+    SEMGREP_SETTINGS_FILE=/tmp/.semgrep_settings.yml \
+    SEMGREP_VERSION_CACHE_PATH=/tmp/.semgrep_version \
+    SEMGREP_SEND_METRICS=off
+
+RUN useradd --uid 1000 --create-home --shell /usr/sbin/nologin runner
+
+RUN pip install --no-cache-dir \
+    ruff==0.8.6 \
+    mypy==1.13.0 \
+    bandit==1.8.0 \
+    pip-audit==2.7.3 \
+    crosshair-tool==0.0.81 \
+    pytest==8.3.4 \
+    hypothesis==6.122.3 \
+    semgrep==1.99.0
+
+COPY semgrep-rules/default.yml /opt/semgrep-rules/default.yml
+RUN chmod 0755 /opt/semgrep-rules \
+    && chmod 0644 /opt/semgrep-rules/default.yml \
+    && test -s /opt/semgrep-rules/default.yml \
+    && semgrep --config /opt/semgrep-rules --validate --metrics=off
+
+USER 1000:1000
+WORKDIR /workspace

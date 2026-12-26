@@ -1,0 +1,191 @@
+"""Allowlisted Docker job executor (Phase 9).
+
+Security controls:
+1. ``job_type`` selects BOTH the trusted Docker image AND the exact command
+   array from ``JOB_CONFIG``. Callers cannot supply arbitrary images or
+   shell commands.
+2. All executions use ``shell=False`` list-based subprocess invocation
+   with fixed, non-interpolated tool arguments (preventing both shell
+   injection and caller-driven argument injection).
+3. ``workspace.validate_root()`` is enforced immediately before mounting
+   the read-only workspace into the container.
+4. Hardened Docker flags: ``--network none``, ``--user 1000:1000``,
+   ``--read-only``, ``--tmpfs /tmp``, ``--cap-drop ALL``,
+   ``--security-opt no-new-privileges``, CPU/memory/PID limits, and
+   read-only bind mount ``/workspace:ro``.
+5. Container creation, timeout termination, bounded output collection,
+   and removal are delegated to ``runner.container_manager``.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from runner.container_manager import MAX_OUTPUT_BYTES, execute_container_lifecycle
+from runner.sandbox import SandboxWorkspace
+
+MIN_TIMEOUT_S: Final[int] = 1
+MAX_TIMEOUT_S: Final[int] = 600
+DEFAULT_TIMEOUT_S: Final[int] = 120
+
+_PINNED_IMAGES_FILE: Final[Path] = (
+    Path(__file__).resolve().parents[1] / "docker" / "pinned_images.json"
+)
+
+
+@dataclass(frozen=True)
+class JobSpec:
+    """Immutable allowlisted job definition."""
+
+    image_key: str
+    default_image: str
+    command: tuple[str, ...]
+    memory_limit: str
+    cpus: str = "1.0"
+    pids_limit: int = 128
+
+
+JOB_CONFIG: Final[dict[str, JobSpec]] = {
+    "python_static": JobSpec(
+        image_key="python",
+        default_image="devpilot-py-runner:phase9",
+        command=("ruff", "check", "--cache-dir", "/tmp/.ruff_cache", "/workspace"),  # nosec B108
+        memory_limit="512m",
+    ),
+    "python_concolic": JobSpec(
+        image_key="python",
+        default_image="devpilot-py-runner:phase9",
+        command=("crosshair", "check", "--per_condition_timeout=10", "/workspace"),
+        memory_limit="512m",
+    ),
+    "python_test": JobSpec(
+        image_key="python",
+        default_image="devpilot-py-runner:phase9",
+        command=("pytest", "-q", "-o", "cache_dir=/tmp/.pytest_cache", "/workspace"),
+        memory_limit="512m",
+    ),
+    "semgrep_scan": JobSpec(
+        image_key="python",
+        default_image="devpilot-py-runner:phase9",
+        command=(
+            "semgrep",
+            "--config",
+            "/opt/semgrep-rules",
+            "--metrics=off",
+            "--quiet",
+            "/workspace",
+        ),
+        memory_limit="512m",
+    ),
+    "js_static": JobSpec(
+        image_key="js",
+        default_image="devpilot-js-runner:phase9",
+        command=("eslint", "/workspace"),
+        memory_limit="1g",
+    ),
+    "js_test": JobSpec(
+        image_key="js",
+        default_image="devpilot-js-runner:phase9",
+        command=("vitest", "run", "--root", "/workspace"),
+        memory_limit="1g",
+    ),
+}
+
+
+def _load_trusted_image(spec: JobSpec) -> str:
+    """Resolve the trusted image reference for ``spec``.
+
+    If ``docker/pinned_images.json`` defines an immutable image ID/digest
+    (``sha256:...`` or ``repo@sha256:...``) for ``spec.image_key``, use that
+    pinned value; otherwise fall back to ``spec.default_image``.
+    """
+    if _PINNED_IMAGES_FILE.is_file():
+        try:
+            data = json.loads(_PINNED_IMAGES_FILE.read_text(encoding="utf-8-sig"))
+            pinned = data.get(spec.image_key)
+            if isinstance(pinned, str) and (
+                pinned.startswith("sha256:") or "@sha256:" in pinned
+            ):
+                return pinned
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"Failed to load trusted pinned image config from {_PINNED_IMAGES_FILE}: {exc}"
+            ) from exc
+    return spec.default_image
+
+
+def validate_timeout(timeout_s: int) -> int:
+    """Validate execution timeout bounds."""
+    if isinstance(timeout_s, bool) or not isinstance(timeout_s, int):
+        raise TypeError(f"timeout_s must be an integer, got {type(timeout_s).__name__}.")
+    if timeout_s < MIN_TIMEOUT_S or timeout_s > MAX_TIMEOUT_S:
+        raise ValueError(
+            f"timeout_s must be between {MIN_TIMEOUT_S} and {MAX_TIMEOUT_S}, got {timeout_s}."
+        )
+    return timeout_s
+
+
+def build_create_args(spec: JobSpec, workspace_root: Path) -> list[str]:
+    """Construct hardened ``docker create`` security flags."""
+    return [
+        "--network",
+        "none",
+        "--user",
+        "1000:1000",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=128m",  # nosec B108
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--cpus",
+        spec.cpus,
+        "--memory",
+        spec.memory_limit,
+        "--pids-limit",
+        str(spec.pids_limit),
+        "-v",
+        f"{workspace_root.as_posix()}:/workspace:ro",
+    ]
+
+
+def run_docker_job(
+    job_type: str,
+    workspace: SandboxWorkspace,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    job_id: str | None = None,
+    max_output_bytes: int = MAX_OUTPUT_BYTES,
+) -> dict[str, object]:
+    """Validate ``job_type`` and execute it in a hardened isolated container.
+
+    Note: The container image is intentionally NOT a parameter. Both the
+    trusted image and the allowlisted command are derived strictly from
+    ``JOB_CONFIG[job_type]``.
+    """
+    if job_type not in JOB_CONFIG:
+        raise ValueError(f"Rejected non-allowlisted job_type: {job_type!r}")
+
+    validated_timeout = validate_timeout(timeout_s)
+    validated_root = workspace.validate_root()
+    resolved_job_id = job_id or uuid.uuid4().hex[:16]
+    spec = JOB_CONFIG[job_type]
+    image = _load_trusted_image(spec)
+
+    create_args = build_create_args(spec, validated_root)
+    result = execute_container_lifecycle(
+        job_id=resolved_job_id,
+        create_args=create_args,
+        image=image,
+        command=list(spec.command),
+        timeout_s=validated_timeout,
+        max_output_bytes=max_output_bytes,
+    )
+    payload = result.to_dict()
+    payload["job_type"] = job_type
+    payload["image"] = image
+    return payload

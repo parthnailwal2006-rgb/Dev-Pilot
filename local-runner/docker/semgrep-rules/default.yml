@@ -1,0 +1,70 @@
+# Pre-baked offline Semgrep ruleset for DevPilot Phase 9.
+# Mounted/copied into /opt/semgrep-rules/default.yml inside devpilot-py-runner.
+# Runs fully offline under --network none with --metrics=off.
+rules:
+  - id: python-no-eval
+    languages: [python]
+    severity: ERROR
+    message: "Avoid eval(): executes arbitrary Python code."
+    pattern: eval(...)
+
+  - id: python-no-exec
+    languages: [python]
+    severity: ERROR
+    message: "Avoid exec(): executes arbitrary Python code."
+    pattern: exec(...)
+
+  - id: python-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: "Avoid subprocess calls with shell=True (command injection risk)."
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.check_output(..., shell=True, ...)
+          - pattern: subprocess.check_call(..., shell=True, ...)
+
+  - id: python-os-system
+    languages: [python]
+    severity: ERROR
+    message: "Avoid os.system(): invokes a shell and risks command injection."
+    pattern: os.system(...)
+
+  - id: python-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: "Use yaml.safe_load() instead of yaml.load() without SafeLoader."
+    patterns:
+      - pattern: yaml.load($DATA)
+      - pattern-not: yaml.load($DATA, Loader=yaml.SafeLoader)
+
+  - id: python-pickle-loads
+    languages: [python]
+    severity: WARNING
+    message: "Avoid pickle.loads() on untrusted data (arbitrary code execution)."
+    patterns:
+      - pattern-either:
+          - pattern: pickle.loads(...)
+          - pattern: pickle.load(...)
+
+  - id: python-weak-hash-md5-sha1
+    languages: [python]
+    severity: WARNING
+    message: "Avoid MD5/SHA1 for security-sensitive hashing; use SHA-256 or stronger."
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+
+  - id: js-no-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "Avoid eval(): executes arbitrary JavaScript code."
+    pattern: eval(...)
+
+  - id: js-no-new-function
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "Avoid new Function(): behaves like eval()."
+    pattern: new Function(...)
