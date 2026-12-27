@@ -79,7 +79,7 @@ async def hybrid_search(
                     FROM code_chunks c
                     JOIN repositories r ON r.id = c.repo_id
                     WHERE c.repo_id = %s
-                      AND (r.active_generation_id IS NULL OR c.generation_id = r.active_generation_id)
+                      AND c.generation_id = r.active_generation_id
                       AND lower(c.symbol_name) = lower(%s)
                     ORDER BY c.file_path ASC, c.start_line ASC, c.id ASC
                     LIMIT %s;
@@ -97,7 +97,7 @@ async def hybrid_search(
                     JOIN repositories r ON r.id = c.repo_id
                     CROSS JOIN q
                     WHERE c.repo_id = %s
-                      AND (r.active_generation_id IS NULL OR c.generation_id = r.active_generation_id)
+                      AND c.generation_id = r.active_generation_id
                       AND c.search_vector @@ q.tsq
                     ORDER BY ts_rank(c.search_vector, q.tsq) DESC, c.id ASC
                     LIMIT %s;
@@ -113,7 +113,7 @@ async def hybrid_search(
                         FROM code_chunks c
                         JOIN repositories r ON r.id = c.repo_id
                         WHERE c.repo_id = %s
-                          AND (r.active_generation_id IS NULL OR c.generation_id = r.active_generation_id)
+                          AND c.generation_id = r.active_generation_id
                           AND c.embedding IS NOT NULL
                           AND c.embedding_model = %s
                         ORDER BY c.embedding <=> %s::vector ASC, c.id ASC

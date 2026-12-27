@@ -59,31 +59,37 @@ async def github_callback(
     if not isinstance(expected, str) or not expected or not hmac.compare_digest(state, expected):
         return RedirectResponse(url=f"{login_base}?error=state_mismatch", status_code=302)
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        token_resp = await client.post(
-            "https://github.com/login/oauth/access_token",
-            headers={"Accept": "application/json"},
-            data={
-                "client_id": settings.github_client_id,
-                "client_secret": settings.github_client_secret,
-                "code": code,
-                "redirect_uri": settings.github_oauth_redirect_uri,
-            },
-        )
-        token_json = token_resp.json()
-        access_token = token_json.get("access_token")
-        if not access_token:
-            return RedirectResponse(url=f"{login_base}?error=oauth_failed", status_code=302)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            token_resp = await client.post(
+                "https://github.com/login/oauth/access_token",
+                headers={"Accept": "application/json"},
+                data={
+                    "client_id": settings.github_client_id,
+                    "client_secret": settings.github_client_secret,
+                    "code": code,
+                    "redirect_uri": settings.github_oauth_redirect_uri,
+                },
+            )
+            if token_resp.status_code != 200:
+                return RedirectResponse(url=f"{login_base}?error=oauth_failed", status_code=302)
+            token_json = token_resp.json()
+            access_token = token_json.get("access_token") if isinstance(token_json, dict) else None
+            if not access_token:
+                return RedirectResponse(url=f"{login_base}?error=oauth_failed", status_code=302)
 
-        user_resp = await client.get(
-            "https://api.github.com/user",
-            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
-        )
-        if user_resp.status_code != 200:
-            return RedirectResponse(url=f"{login_base}?error=oauth_failed", status_code=302)
-        gh_user = user_resp.json()
-
-    gh_id = int(gh_user["id"])
+            user_resp = await client.get(
+                "https://api.github.com/user",
+                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/vnd.github+json"},
+            )
+            if user_resp.status_code != 200:
+                return RedirectResponse(url=f"{login_base}?error=oauth_failed", status_code=302)
+            gh_user = user_resp.json()
+            gh_id = int(gh_user["id"])
+            if not gh_user.get("login"):
+                return RedirectResponse(url=f"{login_base}?error=oauth_failed", status_code=302)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return RedirectResponse(url=f"{login_base}?error=oauth_failed", status_code=302)
     if gh_id != settings.allowed_github_user_id:
         resp = RedirectResponse(url=f"{login_base}?error=forbidden", status_code=302)
         resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/")

@@ -19,6 +19,17 @@ class AppError(Exception):
         self.details = details or {}
 
 
+def _sanitize_validation_errors(exc: RequestValidationError | ValidationError) -> list[dict]:
+    return [
+        {
+            "loc": list(err.get("loc", ())),
+            "msg": str(err.get("msg", "Invalid value")),
+            "type": str(err.get("type", "value_error")),
+        }
+        for err in exc.errors()
+    ]
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def app_error_handler(_: Request, exc: AppError) -> JSONResponse:
@@ -35,7 +46,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": "VALIDATION_ERROR",
                     "message": "Invalid input payload.",
-                    "details": {"errors": exc.errors()},
+                    "details": {"errors": _sanitize_validation_errors(exc)},
                 }
             },
         )
@@ -48,7 +59,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "error": {
                     "code": "VALIDATION_ERROR",
                     "message": "Invalid input payload.",
-                    "details": {"errors": exc.errors()},
+                    "details": {"errors": _sanitize_validation_errors(exc)},
                 }
             },
         )

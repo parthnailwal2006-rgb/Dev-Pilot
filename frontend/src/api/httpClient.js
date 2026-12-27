@@ -12,6 +12,27 @@ export function getLoginUrl() {
   return `${API_BASE}/api/auth/login`;
 }
 
+function formatErrorDetail(detail) {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => (typeof item === "string" ? item : item?.msg || String(item)))
+      .filter(Boolean)
+      .join("; ");
+  }
+  return "";
+}
+
+export function isSafeHttpUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export async function apiRequest(path, options = {}) {
   const response = await fetch(`${API_BASE}${path}`, {
     ...options,
@@ -32,13 +53,25 @@ export async function apiRequest(path, options = {}) {
     try {
       data = await response.json();
     } catch {
+      if (response.ok) {
+        const err = new Error("Invalid JSON response from server.");
+        err.status = response.status;
+        err.code = "INVALID_JSON";
+        throw err;
+      }
       data = null;
     }
+  } else if (response.ok) {
+    const err = new Error(`Unexpected response content-type: ${contentType || "unknown"}`);
+    err.status = response.status;
+    err.code = "INVALID_CONTENT_TYPE";
+    throw err;
   }
 
   if (!response.ok) {
+    const formattedDetail = formatErrorDetail(data?.detail);
     const err = new Error(
-      data?.error?.message || data?.detail || `Request failed with status ${response.status}`
+      data?.error?.message || formattedDetail || `Request failed with status ${response.status}`
     );
     err.status = response.status;
     err.code = data?.error?.code || "HTTP_ERROR";

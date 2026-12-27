@@ -441,6 +441,14 @@ async def create_branch_commit_and_pr(
     normalized_branch = new_branch.strip().removeprefix("refs/heads/")
     if not normalized_base or not normalized_branch:
         raise AppError("INVALID_BRANCH", "Base and target branch names must not be empty.", 400)
+    if (
+        normalized_branch.startswith("-")
+        or normalized_branch.endswith(("/", ".", ".lock"))
+        or ".." in normalized_branch
+        or "@{" in normalized_branch
+        or any(ch.isspace() or ord(ch) < 32 or ch in "~^:?*[\\" for ch in normalized_branch)
+    ):
+        raise AppError("INVALID_BRANCH", "Target branch name contains invalid Git ref characters.", 400)
     if normalized_branch.lower() in PROTECTED_BRANCHES or normalized_branch.lower() == normalized_base.lower():
         raise AppError("PROTECTED_BRANCH", "Direct writes to protected/default branches are forbidden.", 400)
     if not files_to_commit:
@@ -520,6 +528,9 @@ async def create_branch_commit_and_pr(
     except Exception as exc:
         await _set_approval_status(approval_id, "failed" if write_started else "approved")
         raise AppError("GITHUB_MCP_CONNECTION_ERROR", f"GitHub MCP write session failed: {exc}", 502) from exc
+    except BaseException:
+        await _set_approval_status(approval_id, "failed" if write_started else "approved")
+        raise
 
     pr_url = pr_payload.get("html_url") or pr_payload.get("url")
     if not isinstance(pr_url, str) or not pr_url.startswith("https://"):

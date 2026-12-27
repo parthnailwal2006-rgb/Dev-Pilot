@@ -38,7 +38,7 @@ async def bug_detection_node(state: dict[str, Any]) -> dict[str, Any]:
                 "and failure conditions based strictly on the provided code context and any static analysis findings."
             )
         ),
-        HumanMessage(content=f"Request: {state['user_request']}\n\nCode Context:\n{context}{static_block}"),
+        HumanMessage(content=f"Request: {state.get('user_request', '')}\n\nCode Context:\n{context}{static_block}"),
     ]
     output, _ = await invoke_chat(messages, role_tier="reasoning", schema=FindingsOutput)
     items = [

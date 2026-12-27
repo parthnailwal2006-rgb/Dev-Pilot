@@ -16,7 +16,9 @@ export default function LoginPage() {
   const location = useLocation();
   const params = new URLSearchParams(location.search);
   const queryError = params.get("error");
-  const displayError = ERROR_MESSAGES[queryError] || queryError || error;
+  const displayError = queryError
+    ? (ERROR_MESSAGES[queryError] || "Sign-in failed. Please try again.")
+    : error;
 
   useEffect(() => {
     if (queryError && displayError) {

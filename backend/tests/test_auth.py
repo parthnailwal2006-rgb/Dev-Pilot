@@ -31,6 +31,7 @@ def test_callback_forbidden_non_allowlisted_user():
     client.cookies.set(OAUTH_STATE_COOKIE_NAME, sign_payload({"state": state}))
 
     token_resp = MagicMock()
+    token_resp.status_code = 200
     token_resp.json.return_value = {"access_token": "gho_testtoken123456"}
     user_resp = MagicMock()
     user_resp.status_code = 200
@@ -59,6 +60,7 @@ def test_callback_allowlisted_user_success():
     client.cookies.set(OAUTH_STATE_COOKIE_NAME, sign_payload({"state": state}))
 
     token_resp = MagicMock()
+    token_resp.status_code = 200
     token_resp.json.return_value = {"access_token": "gho_testtoken123456"}
     user_resp = MagicMock()
     user_resp.status_code = 200

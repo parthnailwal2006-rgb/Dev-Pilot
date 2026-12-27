@@ -61,8 +61,8 @@ class SyncJobItem(BaseModel):
 class RunnerSyncBody(BaseModel):
     runner_id: str = Field(min_length=1, max_length=128)
     docker_healthy: bool = False
-    active_job_ids: list[str] = Field(default_factory=list)
-    jobs: list[SyncJobItem] = Field(default_factory=list)
+    active_job_ids: list[str] = Field(default_factory=list, max_length=100)
+    jobs: list[SyncJobItem] = Field(default_factory=list, max_length=100)
 
 
 def _parse_valid_uuids(raw_ids: list[str]) -> list[str]:
@@ -554,25 +554,30 @@ async def ws_runner(websocket: WebSocket) -> None:
                     )
                 except Exception:
                     logger.exception("Failed to process runner.sync message")
+                    await websocket.send_json({"type": "runner.sync_error", "message": "Sync failed."})
             elif mtype == "runner.heartbeat":
-                runner_id = str(msg.get("runner_id") or connected_runner_id)
-                connected_runner_id = runner_id
-                docker_ok = bool(msg.get("docker_healthy", False))
-                raw_ids = [str(j) for j in (msg.get("active_job_ids") or [])]
-                valid_ids = _parse_valid_uuids(raw_ids)
-                await _upsert_runner_state(runner_id, docker_ok, valid_ids)
-                if valid_ids:
-                    await _renew_owned_leases(runner_id, valid_ids)
-                await hub.broadcast_ui(
-                    {"type": "runner.status", "status": "online" if docker_ok else "docker_unhealthy"}
-                )
+                try:
+                    runner_id = str(msg.get("runner_id") or connected_runner_id)
+                    connected_runner_id = runner_id
+                    docker_ok = bool(msg.get("docker_healthy", False))
+                    raw_list = msg.get("active_job_ids")
+                    raw_ids = [str(j) for j in raw_list] if isinstance(raw_list, list) else []
+                    valid_ids = _parse_valid_uuids(raw_ids)
+                    await _upsert_runner_state(runner_id, docker_ok, valid_ids)
+                    if valid_ids:
+                        await _renew_owned_leases(runner_id, valid_ids)
+                    await hub.broadcast_ui(
+                        {"type": "runner.status", "status": "online" if docker_ok else "docker_unhealthy"}
+                    )
+                except Exception:
+                    logger.exception("Failed to process runner.heartbeat message")
             elif mtype == "job.log":
                 await hub.broadcast_ui(msg)
     except (WebSocketDisconnect, TimeoutError):
         pass
     finally:
-        hub.clear_runner(websocket)
-        await hub.broadcast_ui({"type": "runner.status", "status": "offline"})
+        if hub.clear_runner(websocket):
+            await hub.broadcast_ui({"type": "runner.status", "status": "offline"})
 
 
 @router.websocket("/ws/ui")

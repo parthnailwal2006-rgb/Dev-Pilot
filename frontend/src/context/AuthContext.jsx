@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { apiRequest } from "../api/httpClient";
 
 const AuthContext = createContext(null);
@@ -7,45 +7,53 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const requestIdRef = useRef(0);
 
   const refreshUser = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const me = await apiRequest("/api/auth/me");
-      setUser(me);
+      if (reqId === requestIdRef.current) setUser(me);
     } catch (err) {
-      if (err.status !== 401) {
-        setError(err.message);
+      if (reqId === requestIdRef.current) {
+        if (err.status !== 401) {
+          setError(err.message);
+        }
+        setUser(null);
       }
-      setUser(null);
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    let active = true;
+    const reqId = ++requestIdRef.current;
     (async () => {
       try {
         const me = await apiRequest("/api/auth/me");
-        if (active) setUser(me);
+        if (reqId === requestIdRef.current) setUser(me);
       } catch (err) {
-        if (active && err.status !== 401) setError(err.message);
-        if (active) setUser(null);
+        if (reqId === requestIdRef.current) {
+          if (err.status !== 401) setError(err.message);
+          setUser(null);
+        }
       } finally {
-        if (active) setLoading(false);
+        if (reqId === requestIdRef.current) setLoading(false);
       }
     })();
     return () => {
-      active = false;
+      requestIdRef.current += 1;
     };
   }, []);
 
   const logout = useCallback(async () => {
+    requestIdRef.current += 1;
     try {
       await apiRequest("/api/auth/logout", { method: "POST" });
     } finally {
+      requestIdRef.current += 1;
       setUser(null);
     }
   }, []);

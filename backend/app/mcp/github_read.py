@@ -5,7 +5,7 @@ import re
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -148,7 +148,13 @@ def _parse_next_link(link_header: str | None) -> str | None:
     if not link_header:
         return None
     match = _NEXT_LINK_RE.search(link_header)
-    return match.group(1) if match else None
+    if not match:
+        return None
+    next_url = match.group(1)
+    parsed = urlparse(next_url)
+    if parsed.scheme != "https" or parsed.netloc != "api.github.com":
+        raise AppError("GITHUB_INVALID_RESPONSE", "Untrusted GitHub pagination URL rejected.", 502)
+    return next_url
 
 
 async def list_user_repos(
@@ -260,8 +266,14 @@ async def get_file_content(
     except ValueError as exc:
         raise AppError("GITHUB_INVALID_RESPONSE", f"Malformed JSON for file '{path}'.", 502) from exc
 
-    if not isinstance(payload, dict) or payload.get("encoding") != "base64" or not payload.get("content"):
+    if not isinstance(payload, dict) or payload.get("encoding") != "base64":
         raise AppError("GITHUB_FILE_UNSUPPORTED", f"Unsupported or oversized file encoding for '{path}'.", 422)
+    content = payload.get("content")
+    size = int(payload.get("size") or 0)
+    if content is None or (content == "" and size > 0):
+        raise AppError("GITHUB_FILE_UNSUPPORTED", f"Unsupported or oversized file encoding for '{path}'.", 422)
+    if content == "" and size == 0:
+        return ""
 
     try:
         raw_bytes = base64.b64decode(payload["content"])

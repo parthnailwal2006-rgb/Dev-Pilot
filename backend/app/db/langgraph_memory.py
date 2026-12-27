@@ -78,11 +78,12 @@ async def prune_old_checkpoints(days: int = 30) -> int:
     cutoff = datetime.now(UTC) - timedelta(days=days)
     async with get_pool().connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(
-            """
+            r"""
             WITH expired AS (
                 SELECT thread_id, checkpoint_ns, checkpoint_id
                 FROM checkpoints
-                WHERE (checkpoint->>'ts')::timestamptz < %s
+                WHERE (checkpoint->>'ts') ~ '^\d{4}-\d{2}-\d{2}T'
+                  AND (checkpoint->>'ts')::timestamptz < %s
             )
             DELETE FROM checkpoint_writes w
             USING expired e
@@ -93,7 +94,11 @@ async def prune_old_checkpoints(days: int = 30) -> int:
             (cutoff,),
         )
         await cur.execute(
-            "DELETE FROM checkpoints WHERE (checkpoint->>'ts')::timestamptz < %s;",
+            r"""
+            DELETE FROM checkpoints
+            WHERE (checkpoint->>'ts') ~ '^\d{4}-\d{2}-\d{2}T'
+              AND (checkpoint->>'ts')::timestamptz < %s;
+            """,
             (cutoff,),
         )
         deleted = cur.rowcount or 0

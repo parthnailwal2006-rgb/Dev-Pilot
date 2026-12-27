@@ -63,15 +63,15 @@ def _classify_error(exc: Exception) -> tuple[str, float | None]:
         status_code = getattr(resp, "status_code", None)
 
     msg = str(exc).lower()
-    if status_code in (401, 403) or re.search(r"\b401\b", msg) or "invalid api key" in msg or "unauthorized" in msg:
+    if status_code in (401, 403) or (status_code is None and (re.search(r"\b401\b", msg) or "invalid api key" in msg or "unauthorized" in msg)):
         return "non_retryable", None
-    if status_code == 402 or re.search(r"\b402\b", msg) or "insufficient credits" in msg or "negative balance" in msg:
+    if status_code == 402 or (status_code is None and (re.search(r"\b402\b", msg) or "insufficient credits" in msg or "negative balance" in msg)):
         return "daily_exhausted", None
-    if status_code in (400, 404, 422) or re.search(r"\b400\b", msg) or "invalid model" in msg or "model not found" in msg:
+    if status_code in (400, 404, 422) or (status_code is None and (re.search(r"\b400\b", msg) or "invalid model" in msg or "model not found" in msg)):
         return "non_retryable", None
     if "per day" in msg or "daily quota" in msg or re.search(r"\b(?:rpd|tpd)\b", msg):
         return "daily_exhausted", None
-    if status_code == 429 or re.search(r"\b429\b", msg) or "rate limit" in msg or "too many requests" in msg:
+    if status_code == 429 or (status_code is None and (re.search(r"\b429\b", msg) or "rate limit" in msg or "too many requests" in msg)):
         retry_after = None
         if resp is not None and hasattr(resp, "headers"):
             raw = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
@@ -97,9 +97,11 @@ async def invoke_chat(
         raise AppError("NO_CAPABLE_MODEL", "No configured LLM supports the required capabilities.", 503)
 
     last_error: Exception | None = None
+    saw_non_retryable = False
     for retry_idx in range(len(RETRY_DELAYS) + 1):
         tried_any = False
         all_daily_exhausted = True
+        saw_retryable = False
         for spec in candidates:
             if await rate_limiter.is_daily_exhausted(spec):
                 continue
@@ -109,11 +111,22 @@ async def invoke_chat(
             tried_any = True
             try:
                 client = _build_client(spec, temperature=temperature)
+            except AppError as exc:
+                # Local setup/dependency errors never hit the provider, so do not charge quota.
+                last_error = exc
+                logger.warning(
+                    "Gateway client build failed provider=%s model=%s code=%s",
+                    spec.provider,
+                    spec.model_id,
+                    exc.code,
+                )
+                continue
+            try:
                 runnable = client.with_structured_output(schema) if schema is not None else client
                 result = await runnable.ainvoke(messages)
                 await rate_limiter.record_usage(spec, tokens=_extract_tokens(result))
                 return result, {"provider": spec.provider, "model": spec.model_id, "retry_count": retry_idx}
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 kind, retry_after = _classify_error(exc)
                 # OpenRouter deducts failed :free attempts from the shared 50 RPD quota
@@ -127,7 +140,9 @@ async def invoke_chat(
                     retry_idx,
                 )
                 if kind == "non_retryable":
-                    raise AppError("LLM_NON_RETRYABLE", f"Non-retryable LLM error on {spec.provider}.", 502) from exc
+                    # Try remaining healthy candidates before failing the whole call.
+                    saw_non_retryable = True
+                    continue
                 if kind == "daily_exhausted":
                     reset_at = (datetime.now(UTC) + timedelta(days=1)).replace(
                         hour=0, minute=0, second=0, microsecond=0
@@ -139,6 +154,7 @@ async def invoke_chat(
                     )
                     continue
                 all_daily_exhausted = False
+                saw_retryable = True
                 if kind == "rate_limit":
                     cooldown = (
                         retry_after
@@ -148,6 +164,12 @@ async def invoke_chat(
                     await rate_limiter.mark_cooldown(spec, cooldown + _jitter())
                     continue
                 await rate_limiter.mark_cooldown(spec, 5.0)
+
+        if saw_non_retryable and not saw_retryable and not tried_any:
+            raise AppError("LLM_NON_RETRYABLE", "Non-retryable LLM error across all candidates.", 502) from last_error
+
+        if saw_non_retryable and not saw_retryable and all_daily_exhausted:
+            raise AppError("LLM_NON_RETRYABLE", "Non-retryable LLM error across available candidates.", 502) from last_error
 
         if all_daily_exhausted:
             raise AppError(

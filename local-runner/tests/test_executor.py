@@ -228,5 +228,8 @@ def test_load_trusted_image_rejects_non_dict_and_flag_like_values(tmp_path: Path
         '{"python": "--privileged @sha256:' + "a" * 64 + '"}',
         encoding="utf-8",
     )
-    with patch("runner.executor._PINNED_IMAGES_FILE", flag_json):
-        assert _load_trusted_image(spec) == spec.default_image
+    with (
+        patch("runner.executor._PINNED_IMAGES_FILE", flag_json),
+        pytest.raises(ValueError, match="Missing or invalid pinned digest"),
+    ):
+        _load_trusted_image(spec)

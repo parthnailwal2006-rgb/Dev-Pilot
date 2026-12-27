@@ -14,6 +14,7 @@ Why this module exists:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import subprocess  # nosec B404
@@ -75,11 +76,33 @@ class ContainerResult:
         }
 
 
+_EXIT_CODE_RE = re.compile(r"^-?\d+$")
+
+
+def _parse_exit_code(raw: str) -> int | None:
+    text = raw.strip()
+    if _EXIT_CODE_RE.match(text):
+        return int(text)
+    return None
+
+
+def _is_daemon_unavailable(stderr: str) -> bool:
+    low = stderr.lower()
+    return (
+        "cannot connect to the docker daemon" in low
+        or "error during connect" in low
+        or "is the docker daemon running" in low
+    )
+
+
 def _safe_container_name(job_id: str) -> str:
     """Build a validated Docker container name from ``job_id``."""
     sanitized = re.sub(r"[^a-zA-Z0-9_.-]", "-", job_id)[:64].strip("-")
-    if not sanitized:
+    if not sanitized or not re.search(r"[a-zA-Z0-9]", sanitized):
         raise ValueError("job_id must contain at least one alphanumeric character.")
+    if sanitized != job_id:
+        digest = hashlib.sha256(job_id.encode("utf-8")).hexdigest()[:8]
+        sanitized = f"{sanitized[:55].rstrip('-')}-{digest}"
     name = f"devpilot-{sanitized}"
     if not CONTAINER_NAME_RE.match(name):
         raise ValueError(f"Invalid container name derived from job_id: {job_id!r}")
@@ -251,13 +274,11 @@ def inspect_container_state(container_name: str) -> tuple[Literal["running", "ex
     if code != 0:
         if "no such object" in stderr.lower() or "no such container" in stderr.lower():
             return "missing", None
-        return "missing", None
+        return "unknown", None
 
     parts = stdout.strip().split("|", 1)
     status_str = parts[0].strip().lower()
-    exit_code: int | None = None
-    if len(parts) == 2 and parts[1].strip().lstrip("-").isdigit():
-        exit_code = int(parts[1].strip())
+    exit_code: int | None = _parse_exit_code(parts[1]) if len(parts) == 2 else None
 
     if status_str in {"running", "created", "restarting", "paused"}:
         return "running", None
@@ -283,6 +304,17 @@ def wait_and_collect_existing_container(
         return int((time.monotonic() - started_at) * 1000)
 
     state, inspected_exit = inspect_container_state(container_name)
+    if state == "unknown":
+        return ContainerResult(
+            job_id=job_id,
+            container_name=container_name,
+            status="docker_unavailable",
+            exit_code=-1,
+            stdout="",
+            stderr="Unable to inspect container state due to Docker error.",
+            error_code="DOCKER_UNAVAILABLE",
+            duration_ms=_elapsed_ms(),
+        )
     if state == "missing":
         return ContainerResult(
             job_id=job_id,
@@ -305,17 +337,19 @@ def wait_and_collect_existing_container(
                     timeout_s=float(timeout_s),
                     max_output_bytes=4096,
                 )
-                if wait_code == 0 and wait_stdout.strip().lstrip("-").isdigit():
-                    exit_code = int(wait_stdout.strip())
+                parsed_wait_exit = _parse_exit_code(wait_stdout) if wait_code == 0 else None
+                if parsed_wait_exit is not None:
+                    exit_code = parsed_wait_exit
                 else:
+                    daemon_down = _is_daemon_unavailable(wait_stderr)
                     return ContainerResult(
                         job_id=job_id,
                         container_name=container_name,
-                        status="failed",
+                        status="docker_unavailable" if daemon_down else "failed",
                         exit_code=wait_code,
                         stdout="",
                         stderr=wait_stderr.strip() or "Failed to read container exit status.",
-                        error_code="EXECUTION_ERROR",
+                        error_code="DOCKER_UNAVAILABLE" if daemon_down else "EXECUTION_ERROR",
                         duration_ms=_elapsed_ms(),
                     )
             except subprocess.TimeoutExpired:
@@ -326,13 +360,17 @@ def wait_and_collect_existing_container(
         stderr_text = ""
         stdout_truncated = False
         stderr_truncated = False
+        logs_failed = False
         try:
-            _, stdout_text, stderr_text, stdout_truncated, stderr_truncated = _run_bounded(
+            logs_code, stdout_text, stderr_text, stdout_truncated, stderr_truncated = _run_bounded(
                 ["docker", "logs", container_name],
                 timeout_s=15.0,
                 max_output_bytes=max_output_bytes,
             )
+            if logs_code != 0:
+                logs_failed = True
         except (subprocess.TimeoutExpired, OSError) as exc:
+            logs_failed = True
             stderr_text = f"Failed to collect container logs: {exc}"
 
         if timed_out:
@@ -347,6 +385,20 @@ def wait_and_collect_existing_container(
                 stdout_truncated=stdout_truncated,
                 stderr_truncated=stderr_truncated,
                 error_code="TIMEOUT",
+                duration_ms=_elapsed_ms(),
+            )
+
+        if logs_failed:
+            return ContainerResult(
+                job_id=job_id,
+                container_name=container_name,
+                status="failed",
+                exit_code=exit_code,
+                stdout=stdout_text,
+                stderr=stderr_text or "Failed to collect container logs.",
+                stdout_truncated=stdout_truncated,
+                stderr_truncated=stderr_truncated,
+                error_code="LOG_COLLECTION_FAILED",
                 duration_ms=_elapsed_ms(),
             )
 
@@ -478,17 +530,19 @@ def execute_container_lifecycle(
                 timeout_s=float(timeout_s),
                 max_output_bytes=4096,
             )
-            if wait_code == 0 and wait_stdout.strip().lstrip("-").isdigit():
-                exit_code = int(wait_stdout.strip())
+            parsed_wait_exit = _parse_exit_code(wait_stdout) if wait_code == 0 else None
+            if parsed_wait_exit is not None:
+                exit_code = parsed_wait_exit
             else:
+                daemon_down = _is_daemon_unavailable(wait_stderr)
                 return ContainerResult(
                     job_id=job_id,
                     container_name=container_name,
-                    status="failed",
+                    status="docker_unavailable" if daemon_down else "failed",
                     exit_code=wait_code,
                     stdout="",
                     stderr=wait_stderr.strip() or "Failed to read container exit status.",
-                    error_code="EXECUTION_ERROR",
+                    error_code="DOCKER_UNAVAILABLE" if daemon_down else "EXECUTION_ERROR",
                     duration_ms=_elapsed_ms(),
                 )
         except subprocess.TimeoutExpired:
@@ -501,13 +555,17 @@ def execute_container_lifecycle(
         stderr_text = ""
         stdout_truncated = False
         stderr_truncated = False
+        logs_failed = False
         try:
-            _, stdout_text, stderr_text, stdout_truncated, stderr_truncated = _run_bounded(
+            logs_code, stdout_text, stderr_text, stdout_truncated, stderr_truncated = _run_bounded(
                 ["docker", "logs", container_name],
                 timeout_s=15.0,
                 max_output_bytes=max_output_bytes,
             )
+            if logs_code != 0:
+                logs_failed = True
         except (subprocess.TimeoutExpired, OSError) as exc:
+            logs_failed = True
             stderr_text = f"Failed to collect container logs: {exc}"
 
         if timed_out:
@@ -523,6 +581,20 @@ def execute_container_lifecycle(
                 stdout_truncated=stdout_truncated,
                 stderr_truncated=stderr_truncated,
                 error_code="TIMEOUT",
+                duration_ms=_elapsed_ms(),
+            )
+
+        if logs_failed:
+            return ContainerResult(
+                job_id=job_id,
+                container_name=container_name,
+                status="failed",
+                exit_code=exit_code,
+                stdout=stdout_text,
+                stderr=stderr_text or "Failed to collect container logs.",
+                stdout_truncated=stdout_truncated,
+                stderr_truncated=stderr_truncated,
+                error_code="LOG_COLLECTION_FAILED",
                 duration_ms=_elapsed_ms(),
             )
 

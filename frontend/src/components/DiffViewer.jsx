@@ -1,11 +1,20 @@
+const MAX_DIFF_LINES = 2000;
+
 export default function DiffViewer({ diff }) {
-  if (!diff || !diff.trim()) {
+  if (typeof diff !== "string" || !diff.trim()) {
     return <div className="card muted">No code diff proposed for this run.</div>;
   }
 
-  const lines = diff.split("\n");
+  const allLines = diff.split("\n");
+  const isTruncated = allLines.length > MAX_DIFF_LINES;
+  const lines = isTruncated ? allLines.slice(0, MAX_DIFF_LINES) : allLines;
   return (
     <div className="mono-box" style={{ padding: 0 }}>
+      {isTruncated && (
+        <div className="muted" style={{ padding: "6px 12px", fontSize: 12, borderBottom: "1px solid var(--border)" }}>
+          Diff truncated to first {MAX_DIFF_LINES} of {allLines.length} lines.
+        </div>
+      )}
       {lines.map((line, i) => {
         let background = "transparent";
         let color = "var(--text)";

@@ -65,6 +65,9 @@ export default function NewRunPage() {
           run_concolic: runConcolic,
         }),
       });
+      if (!created?.run_id) {
+        throw new Error("Server did not return a run ID.");
+      }
       toast.success("Analysis run started!", { id: toastId });
       navigate(`/runs/${created.run_id}`);
     } catch (err) {

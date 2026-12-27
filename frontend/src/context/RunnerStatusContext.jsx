@@ -40,32 +40,41 @@ export function RunnerStatusProvider({ children }) {
       };
 
       ws.onmessage = (event) => {
+        let msg;
         try {
-          const msg = JSON.parse(event.data);
-          if (msg.type === "runner.status") {
-            const nextStatus = msg.status || "offline";
-            if (prevStatusRef.current !== null && prevStatusRef.current !== nextStatus) {
-              if (nextStatus === "online") {
-                toast.success("Local Docker runner is online", { id: "runner-status" });
-              } else if (nextStatus === "docker_unhealthy") {
-                toast.error("Local Docker runner reported unhealthy Docker daemon", { id: "runner-status" });
-              } else {
-                toast.error("Local Docker runner went offline", { id: "runner-status" });
-              }
-            }
-            prevStatusRef.current = nextStatus;
-            setRunnerStatus(nextStatus);
-            setLastHeartbeatAt(msg.last_heartbeat_at || null);
-          }
-          listenersRef.current.forEach((fn) => fn(msg));
+          msg = JSON.parse(event.data);
         } catch {
-          // Ignore malformed frame safely
+          return;
         }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "runner.status") {
+          const nextStatus = msg.status || "offline";
+          if (prevStatusRef.current !== null && prevStatusRef.current !== nextStatus) {
+            if (nextStatus === "online") {
+              toast.success("Local Docker runner is online", { id: "runner-status" });
+            } else if (nextStatus === "docker_unhealthy") {
+              toast.error("Local Docker runner reported unhealthy Docker daemon", { id: "runner-status" });
+            } else {
+              toast.error("Local Docker runner went offline", { id: "runner-status" });
+            }
+          }
+          prevStatusRef.current = nextStatus;
+          setRunnerStatus(nextStatus);
+          setLastHeartbeatAt(msg.last_heartbeat_at || null);
+        }
+        listenersRef.current.forEach((fn) => {
+          try {
+            fn(msg);
+          } catch (err) {
+            console.error("WebSocket listener error:", err);
+          }
+        });
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         setWsConnected(false);
         if (cancelled) return;
+        if (event?.code === 1008 || event?.code === 4401) return;
         const delay = Math.min(30000, 2000 * 2 ** attempt) + Math.floor(Math.random() * 500);
         attempt += 1;
         timer = window.setTimeout(connect, delay);

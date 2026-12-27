@@ -53,22 +53,32 @@ def _interpret_completed_job(
     job_type: str,
     result_data: dict[str, Any],
     iteration: int | None,
-) -> tuple[bool, dict[str, Any] | None]:
+) -> tuple[str, dict[str, Any] | None]:
     """Distinguish a completed Docker job's execution status from its actual test/lint outcome.
 
-    Returns `(outcome_passed, optional_finding)`.
+    Returns `(outcome, optional_finding)` where `outcome` is `"passed"`, `"failed"`, or `"invalid"`.
+    Fails closed when required outcome fields are missing or wrongly typed.
     """
     passed_flag = result_data.get("passed")
     exit_code = result_data.get("exit_code")
-    failed_count = result_data.get("failed_count", 0)
+    failed_count = result_data.get("failed_count")
+    has_valid_exit_code = isinstance(exit_code, int) and not isinstance(exit_code, bool)
+    has_valid_failed_count = isinstance(failed_count, int) and not isinstance(failed_count, bool)
 
     has_failure = (
         passed_flag is False
-        or (isinstance(exit_code, int) and exit_code != 0)
-        or (isinstance(failed_count, int) and failed_count > 0)
+        or (has_valid_exit_code and exit_code != 0)
+        or (has_valid_failed_count and failed_count > 0)
     )
     if not has_failure:
-        return True, None
+        explicit_pass = passed_flag is True or (
+            has_valid_exit_code
+            and exit_code == 0
+            and (failed_count is None or (has_valid_failed_count and failed_count == 0))
+        )
+        if explicit_pass:
+            return "passed", None
+        return "invalid", None
 
     category, default_tool, default_verified = _JOB_TOOL_MAP.get(
         job_type, ("llm_hypothesis", job_type, False)
@@ -90,7 +100,7 @@ def _interpret_completed_job(
     }
     if iteration is not None:
         finding["iteration"] = iteration
-    return False, finding
+    return "failed", finding
 
 
 async def _is_run_cancelled(run_id: str) -> bool:
@@ -220,18 +230,32 @@ async def _enqueue_and_poll_jobs(
             "verification_status": "incomplete",
         }
 
+    concolic_summary: dict[str, Any] = {}
     for row in rows:
         job_id, job_type, job_status, result_json, error_code = row
         if job_status == "completed":
             executed += 1
             result_data = result_json if isinstance(result_json, dict) else {}
-            ok, finding = _interpret_completed_job(str(job_id), str(job_type), result_data, iteration)
-            if ok:
+            if job_type == "python_concolic" and isinstance(result_data.get("concolic_summary"), dict):
+                concolic_summary = dict(result_data["concolic_summary"])
+            elif job_type == "python_concolic" and result_data:
+                concolic_summary = {
+                    k: result_data[k]
+                    for k in ("targets_explored", "counterexamples_found", "skipped_branch_cap")
+                    if k in result_data
+                }
+            outcome_state, finding = _interpret_completed_job(str(job_id), str(job_type), result_data, iteration)
+            if outcome_state == "passed":
                 passed += 1
-            else:
+            elif outcome_state == "failed":
                 failed += 1
                 if finding is not None:
                     findings.append(finding)
+            else:
+                infra_errors += 1
+                msg = f"Execution job '{job_type}' returned malformed or incomplete result payload."
+                errors.append({"code": "INVALID_JOB_RESULT", "message": msg, "job_id": str(job_id), "job_type": str(job_type)})
+                limitations.append(msg)
         elif job_status in {"failed", "expired", "cancelled"}:
             # Infrastructure failure is NOT a code defect finding
             infra_errors += 1
@@ -242,8 +266,18 @@ async def _enqueue_and_poll_jobs(
 
     unresolved = max(0, len(job_ids) - executed - infra_errors)
     if timed_out:
+        async with get_pool().connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                UPDATE execution_jobs
+                SET status = 'expired', updated_at = NOW()
+                WHERE run_id = %s AND id = ANY(%s::uuid[])
+                  AND status IN ('pending', 'leased', 'running');
+                """,
+                (run_id, job_ids),
+            )
         limitations.append(
-            f"Execution polling timed out for {key_prefix}; {unresolved} job(s) remain unresolved."
+            f"Execution polling timed out for {key_prefix}; {unresolved} job(s) expired."
         )
 
     skipped = max(0, requested - executed)
@@ -266,6 +300,7 @@ async def _enqueue_and_poll_jobs(
         "timed_out": timed_out,
         "infra_errors": infra_errors,
         "cancelled": False,
+        "concolic_summary": concolic_summary,
         "verification_status": status,
     }
 
@@ -321,6 +356,8 @@ async def run_testing_cycle(state: DevPilotState) -> dict[str, Any]:
         "verification_status": outcome["verification_status"],
         "findings": outcome["findings"],
     }
+    if outcome.get("concolic_summary"):
+        out["concolic_summary"] = outcome["concolic_summary"]
     if outcome.get("cancelled"):
         out["cancelled"] = True
     if outcome["limitations"]:

@@ -20,6 +20,10 @@ export default function ApprovalPage() {
   useEffect(() => {
     let active = true;
     (async () => {
+      setApproval(null);
+      setBranchName("");
+      setPrTitle("");
+      setComment("");
       setLoading(true);
       setError(null);
       try {
@@ -41,6 +45,7 @@ export default function ApprovalPage() {
   }, [runId]);
 
   async function submitDecision(decision) {
+    if (!approval) return;
     setError(null);
     if (decision === "approve" && (!branchName.trim() || !prTitle.trim())) {
       const msg = "Branch name and PR title are required before approving.";

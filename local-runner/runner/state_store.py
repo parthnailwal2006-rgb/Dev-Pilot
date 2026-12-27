@@ -79,7 +79,11 @@ class RunnerStateStore:
         raw_result = row["result_json"]
         parsed_result: dict[str, Any] | None = None
         if isinstance(raw_result, str) and raw_result:
-            parsed_result = json.loads(raw_result)
+            try:
+                loaded = json.loads(raw_result)
+                parsed_result = loaded if isinstance(loaded, dict) else None
+            except ValueError:
+                parsed_result = None
         return LocalJobRecord(
             job_id=str(row["job_id"]),
             run_id=str(row["run_id"]),
@@ -121,7 +125,9 @@ class RunnerStateStore:
                     container_name = excluded.container_name,
                     state = 'running',
                     result_json = NULL,
-                    updated_at = excluded.updated_at;
+                    updated_at = excluded.updated_at
+                WHERE excluded.fencing_token >= local_jobs.fencing_token
+                  AND local_jobs.state != 'completed_pending_upload';
                 """,
                 (
                     job_id,
@@ -145,7 +151,7 @@ class RunnerStateStore:
                 SET state = 'completed_pending_upload',
                     result_json = ?,
                     updated_at = ?
-                WHERE job_id = ?;
+                WHERE job_id = ? AND state = 'running';
                 """,
                 (json.dumps(result_payload), now, job_id),
             )

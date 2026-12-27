@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import secrets
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,9 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from runner.container_manager import (
+    _remove_container,
     _safe_container_name,
+    _stop_and_kill_container,
     check_docker_available,
     inspect_container_state,
     wait_and_collect_existing_container,
@@ -62,6 +65,21 @@ def is_docker_healthy() -> bool:
     return ok
 
 
+_SAFE_JOB_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
+
+
+def _parse_json_dict(resp: httpx.Response, context: str) -> dict[str, Any] | None:
+    try:
+        data = resp.json()
+    except ValueError:
+        logger.warning("Malformed JSON response from %s (HTTP %s).", context, resp.status_code)
+        return None
+    if not isinstance(data, dict):
+        logger.warning("Expected JSON object from %s, got %s.", context, type(data).__name__)
+        return None
+    return data
+
+
 async def upload_pending_result(
     client: httpx.AsyncClient,
     cfg: RunnerSettings,
@@ -71,6 +89,10 @@ async def upload_pending_result(
 ) -> bool:
     """Submit a locally persisted result idempotently. Returns True if resolved."""
     if record.result_payload is None:
+        return False
+    if not _SAFE_JOB_ID_RE.match(record.job_id):
+        logger.error("Refusing to upload result for invalid job_id: %r", record.job_id)
+        store.mark_dropped(record.job_id)
         return False
     try:
         resp = await client.post(
@@ -84,7 +106,8 @@ async def upload_pending_result(
 
     if resp.status_code == 200:
         store.mark_uploaded(record.job_id)
-        logger.info("Uploaded result for job %s (response=%s)", record.job_id, resp.json())
+        body = _parse_json_dict(resp, f"/jobs/{record.job_id}/result")
+        logger.info("Uploaded result for job %s (response=%s)", record.job_id, body)
         return True
     if resp.status_code in (400, 404, 409, 422):
         # Permanent rejection (e.g. invalid payload or obsolete job) — drop to avoid infinite loop.
@@ -153,6 +176,16 @@ async def build_sync_payload(
                     "idempotency_key": rec.idempotency_key,
                     "fencing_token": rec.fencing_token,
                     "state": "missing_container",
+                    "container_name": rec.container_name,
+                }
+            )
+        elif c_state == "unknown":
+            sync_jobs.append(
+                {
+                    "job_id": rec.job_id,
+                    "idempotency_key": rec.idempotency_key,
+                    "fencing_token": rec.fencing_token,
+                    "state": "running",
                     "container_name": rec.container_name,
                 }
             )
@@ -233,11 +266,15 @@ async def _execute_claimed_job(
 
         if claim_resp.status_code != 200:
             return
-        job = claim_resp.json().get("job")
-        if not job:
+        claim_body = _parse_json_dict(claim_resp, "/jobs/claim")
+        job = claim_body.get("job") if claim_body else None
+        if not isinstance(job, dict):
             return
 
         job_id = str(job["id"])
+        if not _SAFE_JOB_ID_RE.match(job_id):
+            logger.error("Rejected claimed job with invalid job_id: %r", job_id)
+            return
         run_id = str(job["run_id"])
         idempotency_key = str(job["idempotency_key"])
         fencing_token = int(job["fencing_token"])
@@ -267,10 +304,12 @@ async def _execute_claimed_job(
                         "container_name": container_name,
                     },
                 )
-                if start_resp.status_code == 200 and not start_resp.json().get("started", True):
-                    logger.warning("Lease lost before starting job %s; aborting.", job_id)
-                    store.mark_dropped(job_id)
-                    return
+                if start_resp.status_code == 200:
+                    start_body = _parse_json_dict(start_resp, f"/jobs/{job_id}/start")
+                    if start_body is not None and not start_body.get("started", True):
+                        logger.warning("Lease lost before starting job %s; aborting.", job_id)
+                        store.mark_dropped(job_id)
+                        return
             except httpx.HTTPError as exc:
                 logger.warning("Could not mark job %s running (%s); continuing locally.", job_id, exc)
 
@@ -293,8 +332,22 @@ async def _execute_claimed_job(
             rec = store.get_job(job_id)
             if rec is not None:
                 await upload_pending_result(client, cfg, headers, store, rec)
-        except Exception:
+        except Exception as exc:
             logger.exception("Unhandled error executing job %s", job_id)
+            fallback = build_result_submission(
+                idempotency_key=idempotency_key,
+                fencing_token=fencing_token,
+                raw_result={
+                    "status": "failed",
+                    "exit_code": -1,
+                    "error_code": "RUNNER_EXECUTION_ERROR",
+                    "stderr": str(exc)[:1000],
+                },
+            )
+            store.save_pending_result(job_id, fallback)
+            rec = store.get_job(job_id)
+            if rec is not None:
+                await upload_pending_result(client, cfg, headers, store, rec)
         finally:
             active_ids.discard(job_id)
 
@@ -327,7 +380,11 @@ async def _handle_sync_ack(
 
     for job_id, action in decisions.items():
         if action in {"stop", "drop"}:
+            rec = store.get_job(job_id) or candidate_map.get(job_id)
             store.mark_dropped(job_id)
+            if action == "stop" and rec is not None and rec.container_name:
+                await asyncio.to_thread(_stop_and_kill_container, rec.container_name)
+                await asyncio.to_thread(_remove_container, rec.container_name)
             logger.info("Reconciliation marked job %s as dropped (action=%s).", job_id, action)
         elif action == "keep" and job_id in candidate_map:
             rec = candidate_map[job_id]
@@ -379,7 +436,14 @@ async def run_forever() -> None:
 
                     async def _listen(candidates: list[LocalJobRecord] = reattach_candidates) -> None:
                         async for raw in ws:
-                            msg = json.loads(raw)
+                            try:
+                                msg = json.loads(raw)
+                            except (ValueError, TypeError):
+                                logger.warning("Ignoring malformed WebSocket frame from backend.")
+                                continue
+                            if not isinstance(msg, dict):
+                                logger.warning("Ignoring non-object WebSocket frame from backend.")
+                                continue
                             mtype = msg.get("type")
                             if mtype == "runner.sync_ack":
                                 await _handle_sync_ack(
@@ -396,7 +460,20 @@ async def run_forever() -> None:
                                 running_tasks.add(task)
                                 task.add_done_callback(running_tasks.discard)
 
-                    await asyncio.gather(_heartbeat(), _listen())
+                    hb_task = asyncio.create_task(_heartbeat())
+                    listen_task = asyncio.create_task(_listen())
+                    try:
+                        _, pending = await asyncio.wait(
+                            {hb_task, listen_task},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for p in pending:
+                            p.cancel()
+                        await asyncio.gather(*pending, return_exceptions=True)
+                    finally:
+                        for t in (hb_task, listen_task):
+                            if not t.done():
+                                t.cancel()
             except Exception as exc:  # noqa: BLE001
                 # NOTE: Intentionally do NOT cancel running_tasks here (Scenario 3).
                 # Active Docker executions continue and save results to local SQLite.

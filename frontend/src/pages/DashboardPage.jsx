@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertTriangle, Plus } from "lucide-react";
 import toast from "react-hot-toast";
 import Layout from "../components/Layout";
-import { apiRequest } from "../api/httpClient";
+import { apiRequest, isSafeHttpUrl } from "../api/httpClient";
 
 const RUN_BADGE = {
   completed: "badge badge-ok",
@@ -26,17 +26,20 @@ export default function DashboardPage() {
       setLoading(true);
       setError(null);
       try {
-        const [runsData, runnerData] = await Promise.all([
+        const [runsRes, runnerRes] = await Promise.allSettled([
           apiRequest("/api/runs"),
           apiRequest("/api/runner/status"),
         ]);
         if (!active) return;
-        setRuns(Array.isArray(runsData) ? runsData : runsData?.runs || []);
-        setRunnerStatus(runnerData?.status || "offline");
-      } catch (err) {
-        if (active) {
-          setError(err.message);
-          toast.error(err.message, { id: "dashboard-load-error" });
+        if (runsRes.status === "fulfilled") {
+          const runsData = runsRes.value;
+          setRuns(Array.isArray(runsData) ? runsData : runsData?.runs || []);
+        } else {
+          setError(runsRes.reason?.message || "Failed to load runs.");
+          toast.error(runsRes.reason?.message || "Failed to load runs.", { id: "dashboard-load-error" });
+        }
+        if (runnerRes.status === "fulfilled") {
+          setRunnerStatus(runnerRes.value?.status || "offline");
         }
       } finally {
         if (active) setLoading(false);
@@ -103,17 +106,19 @@ export default function DashboardPage() {
                 </tr>
               </thead>
               <tbody>
-                {runs.map((run) => (
+                {runs.map((run) => {
+                  const promptText = String(run.prompt || "");
+                  return (
                   <tr key={run.id}>
-                    <td>{run.prompt.length > 72 ? `${run.prompt.slice(0, 72)}...` : run.prompt}</td>
+                    <td>{promptText.length > 72 ? `${promptText.slice(0, 72)}...` : promptText}</td>
                     <td>
                       <span className={RUN_BADGE[run.status] || "badge badge-hypothesis"}>
                         {run.status}
                       </span>
                     </td>
                     <td>
-                      {run.pr_url ? (
-                        <a href={run.pr_url} target="_blank" rel="noreferrer">View PR</a>
+                      {run.pr_url && isSafeHttpUrl(run.pr_url) ? (
+                        <a href={run.pr_url} target="_blank" rel="noopener noreferrer">View PR</a>
                       ) : (
                         <span className="muted">—</span>
                       )}
@@ -122,7 +127,8 @@ export default function DashboardPage() {
                       <Link to={`/runs/${run.id}`}>Open</Link>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}

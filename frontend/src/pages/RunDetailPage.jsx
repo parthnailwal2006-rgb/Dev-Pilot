@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { StopCircle } from "lucide-react";
 import toast from "react-hot-toast";
@@ -6,7 +6,7 @@ import Layout from "../components/Layout";
 import AgentTimeline from "../components/AgentTimeline";
 import LogViewer from "../components/LogViewer";
 import { useRunnerStatus } from "../context/RunnerStatusContext";
-import { apiRequest } from "../api/httpClient";
+import { apiRequest, isSafeHttpUrl } from "../api/httpClient";
 
 const MAX_LOG_LINES = 1000;
 
@@ -15,48 +15,66 @@ export default function RunDetailPage() {
   const { subscribe, wsConnected } = useRunnerStatus();
   const [run, setRun] = useState(null);
   const [logs, setLogs] = useState([]);
+  const [truncatedCount, setTruncatedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState(null);
+  const reqIdRef = useRef(0);
+  const logSeqRef = useRef(0);
 
   const loadRun = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     try {
       const data = await apiRequest(`/api/runs/${runId}`);
+      if (reqId !== reqIdRef.current) return;
       setRun(data);
       setError(null);
     } catch (err) {
+      if (reqId !== reqIdRef.current) return;
       setError(err.message);
       toast.error(err.message, { id: `run-load-error-${runId}` });
     } finally {
-      setLoading(false);
+      if (reqId === reqIdRef.current) setLoading(false);
     }
   }, [runId]);
 
   useEffect(() => {
-    let active = true;
+    const reqId = ++reqIdRef.current;
     (async () => {
+      setRun(null);
+      setLogs([]);
+      setTruncatedCount(0);
+      setLoading(true);
+      setError(null);
       try {
         const data = await apiRequest(`/api/runs/${runId}`);
-        if (active) {
+        if (reqId === reqIdRef.current) {
           setRun(data);
           setError(null);
         }
       } catch (err) {
-        if (active) {
+        if (reqId === reqIdRef.current) {
           setError(err.message);
           toast.error(err.message, { id: `run-load-error-${runId}` });
         }
       } finally {
-        if (active) setLoading(false);
+        if (reqId === reqIdRef.current) setLoading(false);
       }
     })();
-    return () => { active = false; };
+    return () => { reqIdRef.current += 1; };
   }, [runId]);
 
   useEffect(() => {
     return subscribe((msg) => {
       if (msg.type === "job.log" && msg.run_id === runId) {
-        setLogs((prev) => [...prev.slice(-(MAX_LOG_LINES - 1)), msg]);
+        const entry = { ...msg, _seq: ++logSeqRef.current };
+        setLogs((prev) => {
+          if (prev.length >= MAX_LOG_LINES) {
+            setTruncatedCount((c) => c + 1);
+            return [...prev.slice(-(MAX_LOG_LINES - 1)), entry];
+          }
+          return [...prev, entry];
+        });
       }
       if (
         (msg.type === "run.node_update" ||
@@ -134,14 +152,14 @@ export default function RunDetailPage() {
             <div className="card">
               <div className="space-between">
                 <strong>Status: {run.status}</strong>
-                {run.pr_url && (
-                  <a href={run.pr_url} target="_blank" rel="noreferrer">Open Pull Request</a>
+                {run.pr_url && isSafeHttpUrl(run.pr_url) && (
+                  <a href={run.pr_url} target="_blank" rel="noopener noreferrer">Open Pull Request</a>
                 )}
               </div>
               <p className="muted" style={{ marginBottom: 0 }}>{run.prompt}</p>
             </div>
             <AgentTimeline stepStatuses={run.step_statuses || {}} />
-            <LogViewer logs={logs} wsConnected={wsConnected} />
+            <LogViewer logs={logs} wsConnected={wsConnected} truncatedCount={truncatedCount} />
           </>
         )}
       </div>

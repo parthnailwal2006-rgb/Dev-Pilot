@@ -1,10 +1,10 @@
 import { useEffect, useRef } from "react";
 
-export default function LogViewer({ logs = [], wsConnected = false }) {
+export default function LogViewer({ logs = [], wsConnected = false, truncatedCount = 0 }) {
   const bottomRef = useRef(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    bottomRef.current?.scrollIntoView({ behavior: "auto" });
   }, [logs.length]);
 
   return (
@@ -15,13 +15,18 @@ export default function LogViewer({ logs = [], wsConnected = false }) {
           {wsConnected ? "Live Stream Connected" : "Reconnecting..."}
         </span>
       </div>
+      {truncatedCount > 0 && (
+        <div className="muted" style={{ fontSize: 12 }}>
+          Earlier output truncated ({truncatedCount} older line(s) hidden).
+        </div>
+      )}
       <div className="mono-box">
         {logs.length === 0 ? (
           <span className="muted">Waiting for Docker runner output...</span>
         ) : (
           logs.map((entry, idx) => (
             <div
-              key={idx}
+              key={entry._seq ?? idx}
               style={{ color: entry.stream === "stderr" ? "#fecaca" : "var(--text)" }}
             >
               {entry.chunk}

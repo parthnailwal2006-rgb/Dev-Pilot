@@ -21,6 +21,7 @@ export default function ReviewReportPage() {
   useEffect(() => {
     let active = true;
     (async () => {
+      setReport(null);
       setLoading(true);
       setError(null);
       try {
@@ -38,11 +39,11 @@ export default function ReviewReportPage() {
     return () => { active = false; };
   }, [runId]);
 
-  const items = report?.[activeTab] || [];
+  const items = Array.isArray(report?.[activeTab]) ? report[activeTab] : [];
   const testSum = report?.test_summary || {};
   const concolicSum = report?.concolic_summary || {};
-  const limitations = report?.execution_limitations || [];
-  const risks = report?.remaining_risks || [];
+  const limitations = Array.isArray(report?.execution_limitations) ? report.execution_limitations : [];
+  const risks = Array.isArray(report?.remaining_risks) ? report.remaining_risks : [];
 
   return (
     <Layout>

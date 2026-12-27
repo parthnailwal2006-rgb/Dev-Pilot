@@ -113,8 +113,11 @@ def _load_trusted_image(spec: JobSpec) -> str:
             if not isinstance(data, dict):
                 raise TypeError("pinned_images.json must contain a JSON object.")
             pinned = data.get(spec.image_key)
-            if isinstance(pinned, str) and _PINNED_IMAGE_RE.match(pinned):
-                return pinned
+            if not isinstance(pinned, str) or not _PINNED_IMAGE_RE.match(pinned):
+                raise ValueError(
+                    f"Missing or invalid pinned digest for '{spec.image_key}' in {_PINNED_IMAGES_FILE}."
+                )
+            return pinned
         except (OSError, ValueError, TypeError) as exc:
             raise ValueError(
                 f"Failed to load trusted pinned image config from {_PINNED_IMAGES_FILE}: {exc}"

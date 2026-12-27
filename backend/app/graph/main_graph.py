@@ -35,9 +35,11 @@ async def confirm_pr_node(state: DevPilotState) -> dict[str, Any]:
     """Pause 1 (only when include_docs=True): ask if user wants a PR BEFORE drafting README/docs."""
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET status = 'awaiting_doc_consent', updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
+            "UPDATE runs SET status = 'awaiting_doc_consent', updated_at = NOW() WHERE id = %s AND status <> 'cancelled' RETURNING id;",
             (state["run_id"],),
         )
+        if await cur.fetchone() is None:
+            return {"cancelled": True, "doc_pr_consent": "rejected"}
 
     decision = interrupt(
         {
@@ -118,9 +120,11 @@ async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
     )
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET status = 'awaiting_approval', updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
+            "UPDATE runs SET status = 'awaiting_approval', updated_at = NOW() WHERE id = %s AND status <> 'cancelled' RETURNING id;",
             (run_id,),
         )
+        if await cur.fetchone() is None:
+            return {"cancelled": True, "pr_approval_status": "not_requested"}
 
     decision = interrupt(
         {
@@ -231,14 +235,14 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
     except AppError as exc:
         async with get_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                "UPDATE runs SET status = 'failed', error_json = %s, updated_at = NOW() WHERE id = %s;",
+                "UPDATE runs SET status = 'failed', error_json = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
                 (Jsonb({"code": exc.code, "message": exc.message}), run_id),
             )
         return {"errors": [{"code": exc.code, "message": exc.message}]}
 
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET pr_url = %s, status = 'completed', updated_at = NOW() WHERE id = %s;",
+            "UPDATE runs SET pr_url = %s, status = 'completed', updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
             (pr_url, run_id),
         )
     return {"pr_url": pr_url}
@@ -247,6 +251,8 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
 def _route_after_tests(state: DevPilotState) -> str:
     """Self-healing loop: retry fix_generator only on real executed test failures up to MAX_TESTING_ITERS."""
     if state.get("cancelled"):
+        return "aggregate_report"
+    if state.get("proposed_patch_status") != "patch_generated" or not (state.get("proposed_patch_diff") or "").strip():
         return "aggregate_report"
     summary = state.get("test_summary") or {}
     executed = int(summary.get("executed", 0))

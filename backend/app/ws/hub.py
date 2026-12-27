@@ -22,10 +22,12 @@ class ConnectionHub:
         self.runner_socket = websocket
         self.runner_id = runner_id
 
-    def clear_runner(self, websocket: WebSocket) -> None:
+    def clear_runner(self, websocket: WebSocket) -> bool:
         if self.runner_socket is websocket:
             self.runner_socket = None
             self.runner_id = None
+            return True
+        return False
 
     async def broadcast_ui(self, event: dict[str, Any]) -> None:
         dead: list[WebSocket] = []

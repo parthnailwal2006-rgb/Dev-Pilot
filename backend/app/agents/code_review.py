@@ -28,7 +28,7 @@ def _format_static_findings(state: dict[str, Any]) -> tuple[str, list[str]]:
 async def code_review_node(state: dict[str, Any]) -> dict[str, Any]:
     context = str(state.get("retrieved_context_summary") or "").strip()
     if not context:
-        return {"findings": []}
+        return {"findings": [], "execution_limitations": ["No code context retrieved for code review."]}
 
     static_block, limitations = _format_static_findings(state)
     messages = [
@@ -38,7 +38,7 @@ async def code_review_node(state: dict[str, Any]) -> dict[str, Any]:
                 "and maintainability based strictly on the provided code context and any static analysis findings."
             )
         ),
-        HumanMessage(content=f"Request: {state['user_request']}\n\nCode:\n{context}{static_block}"),
+        HumanMessage(content=f"Request: {state.get('user_request', '')}\n\nCode:\n{context}{static_block}"),
     ]
     output, _ = await invoke_chat(messages, role_tier="reasoning", schema=FindingsOutput)
     items = [

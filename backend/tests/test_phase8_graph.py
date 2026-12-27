@@ -51,19 +51,27 @@ def test_compute_verification_status_distinguishes_all_outcomes() -> None:
 
 
 def test_interpret_completed_job_separates_execution_from_test_outcome() -> None:
-    ok, finding = testing_subgraph._interpret_completed_job(
+    outcome, finding = testing_subgraph._interpret_completed_job(
         "job-1", "python_test", {"exit_code": 0, "passed": True}, iteration=1
     )
-    assert ok is True
+    assert outcome == "passed"
     assert finding is None
 
-    ok_fail, fail_finding = testing_subgraph._interpret_completed_job(
+    # Fail-closed on missing or wrongly typed outcome fields
+    for bad_payload in ({}, {"exit_code": "1"}, {"passed": "false"}):
+        bad_outcome, bad_finding = testing_subgraph._interpret_completed_job(
+            "job-bad", "python_test", bad_payload, iteration=1
+        )
+        assert bad_outcome == "invalid"
+        assert bad_finding is None
+
+    fail_outcome, fail_finding = testing_subgraph._interpret_completed_job(
         "job-2",
         "python_test",
         {"exit_code": 1, "passed": False, "stderr": "AssertionError: boom", "title": "test_x failed"},
         iteration=2,
     )
-    assert ok_fail is False
+    assert fail_outcome == "failed"
     assert fail_finding is not None
     assert fail_finding["category"] == "verified_failure"
     assert fail_finding["source_tool"] == "pytest"
@@ -87,9 +95,23 @@ def test_approval_decision_request_validates_branch_and_title() -> None:
 def test_route_after_tests_respects_max_iters_and_offline_and_timeout() -> None:
     assert (
         main_graph._route_after_tests(
-            {"test_summary": {"executed": 2, "failed": 1, "iteration": 1, "timed_out": False}}
+            {
+                "proposed_patch_status": "patch_generated",
+                "proposed_patch_diff": "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-1\n+2",
+                "test_summary": {"executed": 2, "failed": 1, "iteration": 1, "timed_out": False},
+            }
         )
         == "fix_generator_node"
+    )
+    assert (
+        main_graph._route_after_tests(
+            {
+                "proposed_patch_status": "generation_failed",
+                "proposed_patch_diff": "",
+                "test_summary": {"executed": 2, "failed": 1, "iteration": 1, "timed_out": False},
+            }
+        )
+        == "aggregate_report"
     )
     assert (
         main_graph._route_after_tests(
@@ -206,7 +228,7 @@ async def test_two_step_hitl_reject_confirm_pr_skips_documentation(
     monkeypatch.setattr(main_graph, "build_testing_subgraph", lambda: fake_test)
     monkeypatch.setattr(main_graph, "documentation_node", fake_doc)
     monkeypatch.setattr(main_graph, "aggregate_report_node", fake_agg)
-    monkeypatch.setattr(main_graph, "get_pool", lambda: _FakePool())
+    monkeypatch.setattr(main_graph, "get_pool", lambda: _FakePool(row=("r1",)))
 
     graph = main_graph.build_main_graph(checkpointer=MemorySaver())
     cfg = {"configurable": {"thread_id": f"t-{uuid4()}"}}

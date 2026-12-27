@@ -40,15 +40,16 @@ export default function ReposPage() {
     if (!q) return repos;
     return repos.filter(
       (r) =>
-        r.full_name.toLowerCase().includes(q) ||
+        (r.full_name || "").toLowerCase().includes(q) ||
         (r.primary_language || "").toLowerCase().includes(q)
     );
   }, [repos, query]);
 
   async function handleIndex(repoId) {
+    if (indexingIds.includes(repoId)) return;
     setError(null);
     setNotice(null);
-    setIndexingIds((prev) => [...prev, repoId]);
+    setIndexingIds((prev) => (prev.includes(repoId) ? prev : [...prev, repoId]));
     const toastId = toast.loading("Starting incremental AST indexing...");
     try {
       await apiRequest(`/api/repos/${repoId}/index`, { method: "POST" });

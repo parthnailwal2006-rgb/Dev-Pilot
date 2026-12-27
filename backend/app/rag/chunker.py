@@ -46,10 +46,10 @@ class CodeChunk:
 
 def should_index_file(rel_path: str, size_bytes: int) -> bool:
     """Return True if a repository-relative path is eligible for indexing."""
-    if not rel_path or size_bytes > MAX_FILE_BYTES:
+    if not rel_path or size_bytes > MAX_FILE_BYTES or "\\" in rel_path:
         return False
     p = Path(rel_path)
-    if rel_path.startswith(("/", "\\")) or p.is_absolute() or PureWindowsPath(rel_path).drive or ".." in p.parts:
+    if rel_path.startswith("/") or p.is_absolute() or PureWindowsPath(rel_path).drive or ".." in p.parts:
         return False
     if p.name in EXCLUDED_FILES:
         return False
@@ -141,22 +141,45 @@ def _line_fallback(
         return []
     step = max(1, window - max(0, overlap))
     out: list[CodeChunk] = []
-    for start in range(0, len(lines), step):
-        end = min(start + window, len(lines))
-        block = "\n".join(lines[start:end])
-        if block.strip():
+
+    def _emit_chunk(start_ln: int, end_ln: int, text: str) -> None:
+        if not text.strip():
+            return
+        if len(text) <= MAX_CHUNK_CHARS:
             out.append(
                 CodeChunk(
                     file_path=file_path,
                     language=language,
                     symbol_name=symbol_name,
                     symbol_type=symbol_type,
-                    start_line=start_line_offset + start + 1,
-                    end_line=start_line_offset + end,
-                    content=block,
-                    content_hash=_hash(block),
+                    start_line=start_ln,
+                    end_line=end_ln,
+                    content=text,
+                    content_hash=_hash(text),
                 )
             )
+            return
+        # Cap oversized/minified blocks strictly to MAX_CHUNK_CHARS.
+        for offset in range(0, len(text), MAX_CHUNK_CHARS):
+            piece = text[offset : offset + MAX_CHUNK_CHARS]
+            if piece.strip():
+                out.append(
+                    CodeChunk(
+                        file_path=file_path,
+                        language=language,
+                        symbol_name=symbol_name,
+                        symbol_type=symbol_type,
+                        start_line=start_ln,
+                        end_line=end_ln,
+                        content=piece,
+                        content_hash=_hash(piece),
+                    )
+                )
+
+    for start in range(0, len(lines), step):
+        end = min(start + window, len(lines))
+        block = "\n".join(lines[start:end])
+        _emit_chunk(start_line_offset + start + 1, start_line_offset + end, block)
         if end >= len(lines):
             break
     return out

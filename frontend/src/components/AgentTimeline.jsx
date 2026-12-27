@@ -21,11 +21,12 @@ function StatusIcon({ status }) {
 }
 
 export default function AgentTimeline({ stepStatuses = {} }) {
+  const statuses = stepStatuses || {};
   return (
     <div className="card stack" style={{ gap: 10 }}>
       <h3 style={{ margin: 0 }}>Workflow Progress</h3>
       {STEPS.map((step) => {
-        const status = stepStatuses[step.key] || "pending";
+        const status = statuses[step.key] || "pending";
         return (
           <div key={step.key} className="space-between" style={{ padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
             <div className="row">

@@ -32,7 +32,7 @@ def build_result_submission(
     """Build a JSON body guaranteed to match backend ``JobResultBody``."""
     raw_status = str(raw_result.get("status") or "failed")
     exit_code_raw = raw_result.get("exit_code", -1)
-    exit_code = int(exit_code_raw) if isinstance(exit_code_raw, int) else -1
+    exit_code = int(exit_code_raw) if isinstance(exit_code_raw, int) and not isinstance(exit_code_raw, bool) else -1
     error_code = str(raw_result["error_code"]) if raw_result.get("error_code") else None
     stderr_msg = str(raw_result.get("stderr") or "").strip()[:1000] or None
 
