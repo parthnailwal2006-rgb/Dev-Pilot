@@ -275,7 +275,9 @@ def apply_file_patch(original_content: str, patch: FilePatch) -> str:
                 )
             target_idx = 0
         else:
-            target_idx = hunk.old_start - 1
+            # In unified diff format, pure insertions (old_count == 0) specify
+            # the 1-based line AFTER which to insert (i.e. 0-based index == old_start).
+            target_idx = hunk.old_start if hunk.old_count == 0 else hunk.old_start - 1
 
         if target_idx < cursor or target_idx > len(orig_lines):
             raise AppError(

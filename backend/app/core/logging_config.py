@@ -3,7 +3,7 @@ import logging
 import re
 
 _KV_SECRET_PATTERN = re.compile(
-    r"(?i)\b(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*[\"']?(?:Bearer\s+)?[^\s,;\"']+[\"']?"
+    r"""(?i)\b(api[_-]?key|token|secret|password|authorization)["']?\s*[:=]\s*(?:"(?:Bearer\s+)?[^"]*"|'(?:Bearer\s+)?[^']*'|["']?(?:Bearer\s+)?[^\s,;\"']+)"""
 )
 _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{6,}")
 _KNOWN_TOKEN_PATTERN = re.compile(

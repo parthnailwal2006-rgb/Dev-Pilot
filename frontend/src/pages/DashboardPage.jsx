@@ -16,7 +16,6 @@ const RUN_BADGE = {
 
 export default function DashboardPage() {
   const [runs, setRuns] = useState([]);
-  const [runnerStatus, setRunnerStatus] = useState(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -26,21 +25,13 @@ export default function DashboardPage() {
       setLoading(true);
       setError(null);
       try {
-        const [runsRes, runnerRes] = await Promise.allSettled([
-          apiRequest("/api/runs"),
-          apiRequest("/api/runner/status"),
-        ]);
+        const runsData = await apiRequest("/api/runs");
         if (!active) return;
-        if (runsRes.status === "fulfilled") {
-          const runsData = runsRes.value;
-          setRuns(Array.isArray(runsData) ? runsData : runsData?.runs || []);
-        } else {
-          setError(runsRes.reason?.message || "Failed to load runs.");
-          toast.error(runsRes.reason?.message || "Failed to load runs.", { id: "dashboard-load-error" });
-        }
-        if (runnerRes.status === "fulfilled") {
-          setRunnerStatus(runnerRes.value?.status || "offline");
-        }
+        setRuns(Array.isArray(runsData) ? runsData : runsData?.runs || []);
+      } catch (err) {
+        if (!active) return;
+        setError(err?.message || "Failed to load runs.");
+        toast.error(err?.message || "Failed to load runs.", { id: "dashboard-load-error" });
       } finally {
         if (active) setLoading(false);
       }
@@ -54,7 +45,7 @@ export default function DashboardPage() {
   const pendingApprovals = runs.filter((r) => r.status === "awaiting_approval");
 
   return (
-    <Layout runnerStatus={runnerStatus}>
+    <Layout>
       <div className="stack">
         <div className="space-between">
           <div>

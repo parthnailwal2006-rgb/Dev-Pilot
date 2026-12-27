@@ -242,7 +242,13 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
 
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET pr_url = %s, status = 'completed', updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
+            """
+            UPDATE runs
+            SET pr_url = %s,
+                status = CASE WHEN status <> 'cancelled' THEN 'completed' ELSE status END,
+                updated_at = NOW()
+            WHERE id = %s;
+            """,
             (pr_url, run_id),
         )
     return {"pr_url": pr_url}

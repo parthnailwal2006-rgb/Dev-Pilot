@@ -69,7 +69,7 @@ class ApprovalDecisionRequest(BaseModel):
 async def _mark_run_failed(run_id: str, code: str, message: str) -> None:
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET status = 'failed', error_json = %s, updated_at = NOW() WHERE id = %s;",
+            "UPDATE runs SET status = 'failed', error_json = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
             (Jsonb({"code": code, "message": message[:500]}), run_id),
         )
 
@@ -107,6 +107,19 @@ async def _execute_run(initial_state: dict, thread_id: str) -> None:
                 async with get_pool().connection() as conn, conn.cursor() as cur:
                     await cur.execute(
                         "UPDATE runs SET status = 'completed', updated_at = NOW() WHERE id = %s AND status NOT IN ('cancelled', 'failed', 'completed');",
+                        (run_id,),
+                    )
+            elif result.get("errors"):
+                last_err = result["errors"][-1] if isinstance(result["errors"][-1], dict) else {}
+                await _mark_run_failed(
+                    run_id,
+                    str(last_err.get("code") or "RUN_EXECUTION_ERROR"),
+                    str(last_err.get("message") or "Run exited with errors."),
+                )
+            else:
+                async with get_pool().connection() as conn, conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE runs SET status = 'completed', updated_at = NOW() WHERE id = %s AND status NOT IN ('cancelled', 'failed', 'completed', 'awaiting_approval', 'awaiting_doc_consent');",
                         (run_id,),
                     )
     except Exception as exc:

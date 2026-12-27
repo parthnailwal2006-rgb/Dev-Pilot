@@ -89,6 +89,8 @@ async def upload_pending_result(
 ) -> bool:
     """Submit a locally persisted result idempotently. Returns True if resolved."""
     if record.result_payload is None:
+        logger.error("Corrupted or missing result_payload for job %s; dropping from outbox.", record.job_id)
+        store.mark_dropped(record.job_id)
         return False
     if not _SAFE_JOB_ID_RE.match(record.job_id):
         logger.error("Refusing to upload result for invalid job_id: %r", record.job_id)
@@ -271,15 +273,19 @@ async def _execute_claimed_job(
         if not isinstance(job, dict):
             return
 
-        job_id = str(job["id"])
-        if not _SAFE_JOB_ID_RE.match(job_id):
-            logger.error("Rejected claimed job with invalid job_id: %r", job_id)
+        try:
+            job_id = str(job["id"])
+            if not _SAFE_JOB_ID_RE.match(job_id):
+                logger.error("Rejected claimed job with invalid job_id: %r", job_id)
+                return
+            run_id = str(job["run_id"])
+            idempotency_key = str(job["idempotency_key"])
+            fencing_token = int(job["fencing_token"])
+            job_type = str(job["job_type"])
+            container_name = _safe_container_name(job_id)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.error("Rejected malformed claimed job payload: %s (%r)", exc, job)
             return
-        run_id = str(job["run_id"])
-        idempotency_key = str(job["idempotency_key"])
-        fencing_token = int(job["fencing_token"])
-        job_type = str(job["job_type"])
-        container_name = _safe_container_name(job_id)
 
         # Persist job metadata BEFORE starting Docker (Scenario 1 crash recovery).
         store.record_job_started(
@@ -310,6 +316,14 @@ async def _execute_claimed_job(
                         logger.warning("Lease lost before starting job %s; aborting.", job_id)
                         store.mark_dropped(job_id)
                         return
+                elif start_resp.status_code in (400, 404, 409, 422):
+                    logger.warning(
+                        "Backend rejected /start for job %s (HTTP %s); aborting stale lease.",
+                        job_id,
+                        start_resp.status_code,
+                    )
+                    store.mark_dropped(job_id)
+                    return
             except httpx.HTTPError as exc:
                 logger.warning("Could not mark job %s running (%s); continuing locally.", job_id, exc)
 
@@ -375,7 +389,19 @@ async def _handle_sync_ack(
     running_tasks: set[asyncio.Task[None]],
 ) -> None:
     """Act on backend reconciliation directives."""
-    decisions = {str(d.get("job_id")): str(d.get("action")) for d in (ack.get("decisions") or [])}
+    raw_decisions = ack.get("decisions")
+    decisions: dict[str, str] = {}
+    if isinstance(raw_decisions, list):
+        for d in raw_decisions:
+            if not isinstance(d, dict):
+                logger.warning("Ignoring non-object reconciliation decision: %r", d)
+                continue
+            d_job_id = d.get("job_id")
+            d_action = d.get("action")
+            if d_job_id and d_action:
+                decisions[str(d_job_id)] = str(d_action)
+    elif raw_decisions is not None:
+        logger.warning("Ignoring malformed runner.sync_ack decisions: %r", raw_decisions)
     candidate_map = {r.job_id: r for r in reattach_candidates}
 
     for job_id, action in decisions.items():
@@ -458,7 +484,13 @@ async def run_forever() -> None:
                             elif mtype == "job.available":
                                 task = asyncio.create_task(_claim_serialized())
                                 running_tasks.add(task)
-                                task.add_done_callback(running_tasks.discard)
+
+                                def _on_task_done(done_task: asyncio.Task[None]) -> None:
+                                    running_tasks.discard(done_task)
+                                    if not done_task.cancelled() and done_task.exception() is not None:
+                                        logger.error("Background claim task failed: %s", done_task.exception())
+
+                                task.add_done_callback(_on_task_done)
 
                     hb_task = asyncio.create_task(_heartbeat())
                     listen_task = asyncio.create_task(_listen())

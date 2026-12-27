@@ -4,7 +4,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.agents.context_packing import pack_context_chunks
 from app.agents.schemas import PatchOutput
+from app.core.errors import AppError
 from app.gateway.gateway import invoke_chat
+from app.mcp.patch_applier import parse_unified_diff
 
 MAX_DOC_CONTEXT_CHARS = 4000
 MAX_DOC_PATCH_CHARS = 3000
@@ -56,6 +58,22 @@ async def documentation_node(state: dict[str, Any]) -> dict[str, Any]:
         return out
     if "--- " not in diff or "+++ " not in diff:
         limitations.append("Documentation agent returned invalid diff format; patch discarded.")
+        return {
+            "doc_patch_diff": "",
+            "doc_patch_status": "generation_failed",
+            "execution_limitations": limitations,
+        }
+    try:
+        parsed_doc_patches = parse_unified_diff(diff)
+    except AppError:
+        limitations.append("Documentation agent returned unparseable unified diff; doc patch discarded.")
+        return {
+            "doc_patch_diff": "",
+            "doc_patch_status": "generation_failed",
+            "execution_limitations": limitations,
+        }
+    if not parsed_doc_patches:
+        limitations.append("Documentation agent returned empty unified diff; doc patch discarded.")
         return {
             "doc_patch_diff": "",
             "doc_patch_status": "generation_failed",

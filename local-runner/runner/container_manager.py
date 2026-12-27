@@ -328,6 +328,7 @@ def wait_and_collect_existing_container(
         )
 
     timed_out = False
+    should_remove = True
     exit_code = inspected_exit if inspected_exit is not None else -1
     try:
         if state == "running":
@@ -342,6 +343,7 @@ def wait_and_collect_existing_container(
                     exit_code = parsed_wait_exit
                 else:
                     daemon_down = _is_daemon_unavailable(wait_stderr)
+                    should_remove = False
                     return ContainerResult(
                         job_id=job_id,
                         container_name=container_name,
@@ -415,7 +417,8 @@ def wait_and_collect_existing_container(
             duration_ms=_elapsed_ms(),
         )
     finally:
-        _remove_container(container_name)
+        if should_remove:
+            _remove_container(container_name)
 
 
 def execute_container_lifecycle(

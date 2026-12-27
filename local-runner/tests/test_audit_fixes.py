@@ -97,3 +97,50 @@ def test_result_mapper_rejects_bool_exit_code() -> None:
         raw_result={"status": "completed", "exit_code": False},
     )
     assert body["exit_code"] == -1
+
+
+def test_state_store_equal_fencing_token_does_not_overwrite_uploaded(tmp_path: Path) -> None:
+    store = RunnerStateStore(tmp_path / "state.db")
+    try:
+        store.record_job_started(
+            job_id="j-up",
+            run_id="r1",
+            idempotency_key="k1",
+            fencing_token=3,
+            job_type="python_test",
+            container_name="devpilot-j-up",
+        )
+        store.save_pending_result("j-up", {"status": "completed"})
+        store.mark_uploaded("j-up")
+        store.record_job_started(
+            job_id="j-up",
+            run_id="r1",
+            idempotency_key="k1",
+            fencing_token=3,
+            job_type="python_test",
+            container_name="devpilot-j-up",
+        )
+        rec = store.get_job("j-up")
+        assert rec is not None
+        assert rec.state == "uploaded"
+        assert rec.result_payload == {"status": "completed"}
+    finally:
+        store.close()
+
+
+def test_wait_and_collect_does_not_remove_container_on_wait_daemon_error() -> None:
+    with (
+        patch("runner.container_manager.inspect_container_state", return_value=("running", None)),
+        patch(
+            "runner.container_manager._run_bounded",
+            return_value=(1, "", "Cannot connect to the Docker daemon", False, False),
+        ),
+        patch("runner.container_manager._remove_container") as mock_rm,
+    ):
+        res = wait_and_collect_existing_container(
+            job_id="j1",
+            container_name="devpilot-j1",
+            timeout_s=30,
+        )
+    assert res.status == "docker_unavailable"
+    mock_rm.assert_not_called()

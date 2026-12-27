@@ -4,33 +4,48 @@ from uuid import uuid4
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.agents.context_packing import pack_context_chunks
 from app.agents.schemas import FindingItem, FindingsOutput
 from app.gateway.gateway import invoke_chat
 
 MAX_STATIC_FINDINGS = 10
+MAX_ANALYSIS_CONTEXT_CHARS = 12000
+_SEVERITY_PRIORITY = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 
 def _format_static_findings(state: dict[str, Any]) -> tuple[str, list[str]]:
-    static = [
-        f for f in (state.get("findings") or [])
-        if isinstance(f, dict) and f.get("category") == "static_finding"
-    ]
+    static = sorted(
+        (
+            f for f in (state.get("findings") or [])
+            if isinstance(f, dict) and f.get("category") == "static_finding"
+        ),
+        key=lambda f: _SEVERITY_PRIORITY.get(str(f.get("severity") or "low").lower(), 5),
+    )
     if not static:
         return "", []
     limitations: list[str] = []
     if len(static) > MAX_STATIC_FINDINGS:
         limitations.append(
-            f"Bug detection evaluated the first {MAX_STATIC_FINDINGS} of {len(static)} static findings."
+            f"Bug detection evaluated the top {MAX_STATIC_FINDINGS} of {len(static)} static findings (sorted by severity)."
         )
     return f"\n\nStatic Analysis Findings:\n{json.dumps(static[:MAX_STATIC_FINDINGS], indent=2)}", limitations
 
 
 async def bug_detection_node(state: dict[str, Any]) -> dict[str, Any]:
-    context = str(state.get("retrieved_context_summary") or "").strip()
-    if not context:
+    raw_context = str(state.get("retrieved_context_summary") or "").strip()
+    if not raw_context:
         return {"findings": [], "execution_limitations": ["No code context retrieved for bug detection."]}
 
-    static_block, limitations = _format_static_findings(state)
+    context, pack_limits, too_large = pack_context_chunks(
+        raw_context,
+        max_chars=MAX_ANALYSIS_CONTEXT_CHARS,
+        agent_name="Bug detection",
+    )
+    if too_large:
+        return {"findings": [], "execution_limitations": pack_limits}
+
+    static_block, static_limits = _format_static_findings(state)
+    limitations = [*pack_limits, *static_limits]
     messages = [
         SystemMessage(
             content=(

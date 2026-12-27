@@ -29,6 +29,7 @@ HEARTBEAT_OFFLINE_SECONDS = 45
 LEASE_DURATION_SECONDS = 60
 INFRA_RETRY_BASE_SECONDS = 15
 INFRA_RETRY_MAX_SECONDS = 120
+DEFAULT_RUNNER_ID = "windows-local-1"
 
 TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 
@@ -193,7 +194,11 @@ async def reconcile_runner_sync(payload: RunnerSyncBody) -> dict[str, Any]:
                 decisions.append({"job_id": job_uuid, "action": "stop", "reason": "stale_fencing_token"})
                 continue
 
-            if db_owner not in (None, payload.runner_id):
+            if db_status == "pending" or db_owner is None:
+                decisions.append({"job_id": job_uuid, "action": "stop", "reason": "lease_released"})
+                continue
+
+            if db_owner != payload.runner_id:
                 decisions.append({"job_id": job_uuid, "action": "stop", "reason": "owned_by_other_runner"})
                 continue
 
@@ -207,6 +212,7 @@ async def reconcile_runner_sync(payload: RunnerSyncBody) -> dict[str, Any]:
                         SET status = 'pending',
                             lease_owner = NULL,
                             lease_expires_at = NULL,
+                            fencing_token = fencing_token + 1,
                             retry_after = NOW() + make_interval(secs => %s),
                             error_code = 'CONTAINER_MISSING',
                             last_error_message = 'Container disappeared before result was collected.',
@@ -311,7 +317,7 @@ async def sync_runner_state(
 @router.post("/api/runner/jobs/claim")
 async def claim_job(
     authorization: str | None = Header(default=None),
-    x_runner_id: str = Header(default="windows-local-1"),
+    x_runner_id: str = Header(default=DEFAULT_RUNNER_ID),
 ) -> dict[str, Any]:
     if not verify_runner_bearer(authorization):
         raise AppError("UNAUTHORIZED_RUNNER", "Invalid runner token.", 401)
@@ -366,7 +372,7 @@ async def mark_job_running(
     job_id: UUID,
     body: JobStartBody,
     authorization: str | None = Header(default=None),
-    x_runner_id: str = Header(default="windows-local-1"),
+    x_runner_id: str = Header(default=DEFAULT_RUNNER_ID),
 ) -> dict[str, Any]:
     if not verify_runner_bearer(authorization):
         raise AppError("UNAUTHORIZED_RUNNER", "Invalid runner token.", 401)
@@ -406,7 +412,7 @@ async def submit_result(
     job_id: UUID,
     body: JobResultBody,
     authorization: str | None = Header(default=None),
-    x_runner_id: str = Header(default="windows-local-1"),
+    x_runner_id: str = Header(default=DEFAULT_RUNNER_ID),
 ) -> dict[str, Any]:
     if not verify_runner_bearer(authorization):
         raise AppError("UNAUTHORIZED_RUNNER", "Invalid runner token.", 401)
@@ -438,7 +444,9 @@ async def submit_result(
         if body.fencing_token != db_token:
             return {"job_id": job_id_str, "applied": False, "reason": "stale_fencing_token"}
 
-        if db_owner not in (None, x_runner_id):
+        if db_status not in ("leased", "running") or db_owner != x_runner_id:
+            if db_status == "pending" or db_owner is None:
+                return {"job_id": job_id_str, "applied": False, "reason": "stale_fencing_token"}
             return {"job_id": job_id_str, "applied": False, "reason": "owned_by_other_runner"}
 
         if body.status == "infra_error":
@@ -450,6 +458,7 @@ async def submit_result(
                     SET status = 'pending',
                         lease_owner = NULL,
                         lease_expires_at = NULL,
+                        fencing_token = fencing_token + 1,
                         retry_after = NOW() + make_interval(secs => %s),
                         error_code = %s,
                         last_error_message = %s,
@@ -526,7 +535,7 @@ async def ws_runner(websocket: WebSocket) -> None:
         await websocket.close(code=4401)
         return
     await websocket.accept()
-    connected_runner_id = websocket.headers.get("x-runner-id", "local-1")
+    connected_runner_id = websocket.headers.get("x-runner-id", DEFAULT_RUNNER_ID)
     hub.set_runner(websocket, connected_runner_id)
     try:
         while True:

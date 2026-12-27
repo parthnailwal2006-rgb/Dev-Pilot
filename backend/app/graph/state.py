@@ -38,4 +38,5 @@ class DevPilotState(TypedDict, total=False):
     pr_approval_status: Literal["not_requested", "pending", "approved", "rejected"]
     cancelled: bool
     pr_url: str | None
+    gateway_meta: dict
     errors: Annotated[list[dict], operator.add]

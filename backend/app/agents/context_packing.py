@@ -4,22 +4,26 @@ CHUNK_SEPARATOR = "\n\n---\n\n"
 
 
 def pack_context_chunks(
-    context: str,
+    context: str | list[str],
     *,
     max_chars: int,
     agent_name: str,
 ) -> tuple[str, list[str], bool]:
     """Pack complete RAG chunks in relevance order up to `max_chars`.
 
+    Accepts either a `list[str]` of individual chunks (preferred, immune to delimiter
+    collisions) or a legacy `CHUNK_SEPARATOR`-joined string.
     Returns `(packed_context, limitations, single_chunk_too_large)`.
     If even the #1 chunk alone exceeds `max_chars`, returns `("", [warning], True)`
     so callers stop instead of sending a mid-function truncated chunk to the LLM.
     """
-    stripped = (context or "").strip()
-    if not stripped:
-        return "", [], False
-
-    chunks = [part for part in stripped.split(CHUNK_SEPARATOR) if part.strip()]
+    if isinstance(context, list):
+        chunks = [part for part in context if isinstance(part, str) and part.strip()]
+    else:
+        stripped = (context or "").strip()
+        if not stripped:
+            return "", [], False
+        chunks = [part for part in stripped.split(CHUNK_SEPARATOR) if part.strip()]
     if not chunks:
         return "", [], False
 

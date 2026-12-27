@@ -61,7 +61,10 @@ async def get_repos(session: Annotated[dict, Depends(get_current_session)]) -> d
                             default_branch = EXCLUDED.default_branch,
                             primary_language = EXCLUDED.primary_language,
                             is_accessible = TRUE,
-                            updated_at = NOW()
+                            updated_at = CASE
+                                WHEN repositories.index_status = 'indexing' THEN repositories.updated_at
+                                ELSE NOW()
+                            END
                         WHERE repositories.user_id = EXCLUDED.user_id;
                         """,
                         upsert_params,

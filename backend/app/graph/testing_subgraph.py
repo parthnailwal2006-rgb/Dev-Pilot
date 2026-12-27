@@ -84,7 +84,11 @@ def _interpret_completed_job(
         job_type, ("llm_hypothesis", job_type, False)
     )
     tool_name = str(result_data.get("tool") or default_tool).strip().lower()
-    evidence = str(result_data.get("stderr") or result_data.get("summary") or result_data.get("stdout") or "")[:500]
+    summary = str(result_data.get("summary") or "").strip()
+    stdout_tail = str(result_data.get("stdout") or "").strip()[-400:]
+    stderr_tail = str(result_data.get("stderr") or "").strip()[-400:]
+    parts = [p for p in (summary, stdout_tail, stderr_tail) if p]
+    evidence = "\n".join(parts)[-500:] if parts else ""
     finding: dict[str, Any] = {
         "id": f"{job_id}:{tool_name}",
         "category": category,
@@ -215,6 +219,17 @@ async def _enqueue_and_poll_jobs(
     executed = passed = failed = infra_errors = 0
 
     if cancelled:
+        async with get_pool().connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                """
+                UPDATE execution_jobs
+                SET status = 'cancelled', updated_at = NOW()
+                WHERE run_id = %s
+                  AND id = ANY(%s::uuid[])
+                  AND status IN ('pending', 'leased', 'running');
+                """,
+                (run_id, job_ids),
+            )
         limitations.append(f"Run cancelled during {key_prefix} execution polling.")
         return {
             "findings": [],

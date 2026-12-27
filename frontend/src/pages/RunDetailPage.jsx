@@ -14,8 +14,7 @@ export default function RunDetailPage() {
   const { runId } = useParams();
   const { subscribe, wsConnected } = useRunnerStatus();
   const [run, setRun] = useState(null);
-  const [logs, setLogs] = useState([]);
-  const [truncatedCount, setTruncatedCount] = useState(0);
+  const [logState, setLogState] = useState({ lines: [], truncatedCount: 0 });
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState(null);
@@ -42,8 +41,7 @@ export default function RunDetailPage() {
     const reqId = ++reqIdRef.current;
     (async () => {
       setRun(null);
-      setLogs([]);
-      setTruncatedCount(0);
+      setLogState({ lines: [], truncatedCount: 0 });
       setLoading(true);
       setError(null);
       try {
@@ -68,12 +66,14 @@ export default function RunDetailPage() {
     return subscribe((msg) => {
       if (msg.type === "job.log" && msg.run_id === runId) {
         const entry = { ...msg, _seq: ++logSeqRef.current };
-        setLogs((prev) => {
-          if (prev.length >= MAX_LOG_LINES) {
-            setTruncatedCount((c) => c + 1);
-            return [...prev.slice(-(MAX_LOG_LINES - 1)), entry];
+        setLogState((prev) => {
+          if (prev.lines.length >= MAX_LOG_LINES) {
+            return {
+              lines: [...prev.lines.slice(-(MAX_LOG_LINES - 1)), entry],
+              truncatedCount: prev.truncatedCount + 1,
+            };
           }
-          return [...prev, entry];
+          return { lines: [...prev.lines, entry], truncatedCount: prev.truncatedCount };
         });
       }
       if (
@@ -159,7 +159,7 @@ export default function RunDetailPage() {
               <p className="muted" style={{ marginBottom: 0 }}>{run.prompt}</p>
             </div>
             <AgentTimeline stepStatuses={run.step_statuses || {}} />
-            <LogViewer logs={logs} wsConnected={wsConnected} truncatedCount={truncatedCount} />
+            <LogViewer logs={logState.lines} wsConnected={wsConnected} truncatedCount={logState.truncatedCount} />
           </>
         )}
       </div>

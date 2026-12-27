@@ -97,12 +97,17 @@ async def invoke_chat(
         raise AppError("NO_CAPABLE_MODEL", "No configured LLM supports the required capabilities.", 503)
 
     last_error: Exception | None = None
+    last_client_error: AppError | None = None
     saw_non_retryable = False
+    excluded: set[tuple[str, str]] = set()
     for retry_idx in range(len(RETRY_DELAYS) + 1):
         tried_any = False
         all_daily_exhausted = True
         saw_retryable = False
         for spec in candidates:
+            spec_key = (spec.provider, spec.model_id)
+            if spec_key in excluded:
+                continue
             if await rate_limiter.is_daily_exhausted(spec):
                 continue
             if not await rate_limiter.can_attempt(spec):
@@ -112,8 +117,12 @@ async def invoke_chat(
             try:
                 client = _build_client(spec, temperature=temperature)
             except AppError as exc:
-                # Local setup/dependency errors never hit the provider, so do not charge quota.
+                # Local setup/dependency errors never hit the provider, so do not charge quota
+                # or retry this broken candidate on subsequent rounds.
+                excluded.add(spec_key)
                 last_error = exc
+                last_client_error = exc
+                all_daily_exhausted = False
                 logger.warning(
                     "Gateway client build failed provider=%s model=%s code=%s",
                     spec.provider,
@@ -140,7 +149,8 @@ async def invoke_chat(
                     retry_idx,
                 )
                 if kind == "non_retryable":
-                    # Try remaining healthy candidates before failing the whole call.
+                    # Exclude this broken candidate for the rest of the call so retries don't burn quota.
+                    excluded.add(spec_key)
                     saw_non_retryable = True
                     continue
                 if kind == "daily_exhausted":
@@ -164,6 +174,11 @@ async def invoke_chat(
                     await rate_limiter.mark_cooldown(spec, cooldown + _jitter())
                     continue
                 await rate_limiter.mark_cooldown(spec, 5.0)
+
+        if last_client_error is not None and not saw_retryable and not saw_non_retryable and not any(
+            (s.provider, s.model_id) not in excluded for s in candidates
+        ):
+            raise last_client_error
 
         if saw_non_retryable and not saw_retryable and not tried_any:
             raise AppError("LLM_NON_RETRYABLE", "Non-retryable LLM error across all candidates.", 502) from last_error

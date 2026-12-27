@@ -61,6 +61,11 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
         )
 
     findings_text = json.dumps(actionable[:10], indent=2)
+    previous_patch_block = ""
+    test_summary = state.get("test_summary")
+    prev_diff = str(state.get("proposed_patch_diff") or "").strip()
+    if prev_diff and isinstance(test_summary, dict) and int(test_summary.get("iteration") or 0) > 0:
+        previous_patch_block = f"\n\nPrevious Failing Patch (revise this carefully):\n{prev_diff[:2500]}"
     messages = [
         SystemMessage(
             content=(
@@ -71,7 +76,10 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
             )
         ),
         HumanMessage(
-            content=f"Request: {state.get('user_request', '')}\n\nFindings:\n{findings_text}\n\nCode Context:\n{packed_context}"
+            content=(
+                f"Request: {state.get('user_request', '')}\n\n"
+                f"Findings:\n{findings_text}{previous_patch_block}\n\nCode Context:\n{packed_context}"
+            )
         ),
     ]
     patch, _ = await invoke_chat(messages, role_tier="code", schema=PatchOutput)

@@ -88,12 +88,15 @@ def chunk_source(file_path: str, source: str) -> list[CodeChunk]:
     data = source.encode("utf-8")
     tree = parser.parse(data)
     chunks: list[CodeChunk] = []
+    covered_lines: set[int] = set()
 
     def walk(node) -> None:
         if node.type in _SYMBOL_TYPES:
             symbol_name = _extract_symbol_name(node, data)
             snippet = data[node.start_byte:node.end_byte].decode("utf-8", errors="ignore")
             start_line = node.start_point[0] + 1
+            end_line = node.end_point[0] + 1
+            covered_lines.update(range(start_line, end_line + 1))
             if len(snippet) > MAX_CHUNK_CHARS:
                 chunks.extend(
                     _line_fallback(
@@ -113,7 +116,7 @@ def chunk_source(file_path: str, source: str) -> list[CodeChunk]:
                         symbol_name=symbol_name,
                         symbol_type=node.type,
                         start_line=start_line,
-                        end_line=node.end_point[0] + 1,
+                        end_line=end_line,
                         content=snippet,
                         content_hash=_hash(snippet),
                     )
@@ -122,7 +125,46 @@ def chunk_source(file_path: str, source: str) -> list[CodeChunk]:
             walk(child)
 
     walk(tree.root_node)
-    return chunks or _line_fallback(file_path, lang, source)
+    if not chunks:
+        return _line_fallback(file_path, lang, source)
+
+    # Preserve non-symbol top-level code (constants, routers, SQL, module setup).
+    all_lines = source.splitlines()
+    gap_start: int | None = None
+    for idx in range(len(all_lines)):
+        line_no = idx + 1
+        is_covered = line_no in covered_lines
+        if not is_covered and gap_start is None:
+            gap_start = line_no
+        elif is_covered and gap_start is not None:
+            gap_text = "\n".join(all_lines[gap_start - 1 : line_no - 1])
+            if gap_text.strip():
+                chunks.extend(
+                    _line_fallback(
+                        file_path,
+                        lang,
+                        gap_text,
+                        start_line_offset=gap_start - 1,
+                        symbol_name="",
+                        symbol_type="module",
+                    )
+                )
+            gap_start = None
+    if gap_start is not None:
+        gap_text = "\n".join(all_lines[gap_start - 1 :])
+        if gap_text.strip():
+            chunks.extend(
+                _line_fallback(
+                    file_path,
+                    lang,
+                    gap_text,
+                    start_line_offset=gap_start - 1,
+                    symbol_name="",
+                    symbol_type="module",
+                )
+            )
+    chunks.sort(key=lambda c: (c.start_line, c.end_line))
+    return chunks
 
 
 def _line_fallback(
@@ -159,8 +201,10 @@ def _line_fallback(
                 )
             )
             return
-        # Cap oversized/minified blocks strictly to MAX_CHUNK_CHARS.
-        for offset in range(0, len(text), MAX_CHUNK_CHARS):
+        # Cap oversized/minified blocks strictly to MAX_CHUNK_CHARS with small overlap.
+        char_overlap = min(200, MAX_CHUNK_CHARS // 4)
+        char_step = max(1, MAX_CHUNK_CHARS - char_overlap)
+        for offset in range(0, len(text), char_step):
             piece = text[offset : offset + MAX_CHUNK_CHARS]
             if piece.strip():
                 out.append(
@@ -175,6 +219,8 @@ def _line_fallback(
                         content_hash=_hash(piece),
                     )
                 )
+            if offset + MAX_CHUNK_CHARS >= len(text):
+                break
 
     for start in range(0, len(lines), step):
         end = min(start + window, len(lines))

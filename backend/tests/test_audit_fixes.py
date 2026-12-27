@@ -146,3 +146,118 @@ def test_validation_error_handler_sanitizes_non_serializable_ctx() -> None:
     resp = client.post("/t", json={"x": -1})
     assert resp.status_code == 422
     assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_mask_secrets_redacts_json_and_quoted_values_with_spaces() -> None:
+    from app.core.logging_config import mask_secrets
+
+    assert "super-secret-value" not in mask_secrets('{"api_key": "super-secret-value"}')
+    assert "my secret pass" not in mask_secrets('password="my secret pass"')
+
+
+@pytest.mark.asyncio
+async def test_notify_runner_does_not_clear_replacement_socket() -> None:
+    hub = ConnectionHub()
+    ws1, ws2 = AsyncMock(), AsyncMock()
+
+    async def fail_after_swap(_event: dict) -> None:
+        hub.set_runner(ws2, "r1")
+        raise RuntimeError("broken pipe")
+
+    ws1.send_json.side_effect = fail_after_swap
+    hub.set_runner(ws1, "r1")
+    assert await hub.notify_runner({"type": "ping"}) is False
+    assert hub.runner_socket is ws2
+
+
+def test_apply_file_patch_pure_insertion_after_line_n() -> None:
+    from app.mcp.patch_applier import apply_file_patch, parse_unified_diff
+
+    patch = parse_unified_diff("--- a/f.py\n+++ b/f.py\n@@ -3,0 +4,1 @@\n+d\n")[0]
+    assert apply_file_patch("a\nb\nc\n", patch) == "a\nb\nc\nd\n"
+
+
+def test_chunk_source_preserves_top_level_code_alongside_symbols() -> None:
+    src = "SECRET_FLAG = 'must_be_indexed'\n" * 5 + "\ndef helper():\n    return 1\n"
+    chunks = chunk_source("app.py", src)
+    assert any("SECRET_FLAG" in c.content for c in chunks)
+    assert any(c.symbol_name == "helper" for c in chunks)
+
+
+def test_interpret_completed_job_preserves_stdout_tail_when_stderr_present() -> None:
+    from app.graph.testing_subgraph import _interpret_completed_job
+
+    outcome, finding = _interpret_completed_job(
+        "j1",
+        "python_test",
+        {
+            "passed": False,
+            "exit_code": 1,
+            "stderr": "DeprecationWarning: foo",
+            "stdout": "x" * 600 + "\nAssertionError: expected 42 got 0",
+        },
+        iteration=1,
+    )
+    assert outcome == "failed"
+    assert finding is not None
+    assert "AssertionError: expected 42 got 0" in finding["evidence"]
+
+
+def test_bug_detection_sorts_static_findings_by_severity() -> None:
+    from app.agents.bug_detection import _format_static_findings
+
+    findings = [{"category": "static_finding", "severity": "low", "title": f"w{i}"} for i in range(10)]
+    findings.append({"category": "static_finding", "severity": "critical", "title": "real_bug"})
+    block, _ = _format_static_findings({"findings": findings})
+    assert "real_bug" in block
+
+
+def test_pack_context_chunks_accepts_structured_list_without_delimiter_split() -> None:
+    from app.agents.context_packing import pack_context_chunks
+
+    chunk = "def f():\n    '''\n\n---\n\nmore'''\n    return 1"
+    packed, _, too_large = pack_context_chunks([chunk], max_chars=25, agent_name="Fix")
+    assert too_large is True
+    assert packed == ""
+
+
+def test_devpilot_state_declares_gateway_meta() -> None:
+    from app.graph.state import DevPilotState
+
+    assert "gateway_meta" in DevPilotState.__annotations__
+
+
+def test_default_runner_id_is_consistent() -> None:
+    from app.api.runner import DEFAULT_RUNNER_ID
+
+    assert DEFAULT_RUNNER_ID == "windows-local-1"
+
+
+@pytest.mark.asyncio
+async def test_gateway_excludes_non_retryable_and_surfaces_client_build_error() -> None:
+    from app.core.errors import AppError
+
+    spec_broken = ModelSpec(
+        provider="openrouter",
+        model_id="broken-dep",
+        role_tier="reasoning",
+        capabilities=frozenset(),
+        account_group="openrouter_free",
+        account_rpm_limit=20,
+        model_rpm_limit=20,
+        priority=1,
+    )
+
+    with (
+        patch.object(gateway, "select_candidates", return_value=[spec_broken]),
+        patch.object(
+            gateway,
+            "_build_client",
+            side_effect=AppError("OPENROUTER_DEP_MISSING", "missing dep", 500),
+        ),
+        patch.object(gateway.rate_limiter, "is_daily_exhausted", new=AsyncMock(return_value=False)),
+        patch.object(gateway.rate_limiter, "can_attempt", new=AsyncMock(return_value=True)),
+        pytest.raises(AppError) as exc_info,
+    ):
+        await gateway.invoke_chat(["hi"], role_tier="reasoning")
+    assert exc_info.value.code == "OPENROUTER_DEP_MISSING"

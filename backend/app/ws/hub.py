@@ -40,15 +40,15 @@ class ConnectionHub:
             self.ui_sockets.discard(ws)
 
     async def notify_runner(self, event: dict[str, Any]) -> bool:
-        if self.runner_socket is None:
+        ws = self.runner_socket
+        if ws is None:
             return False
         try:
-            await self.runner_socket.send_json(event)
+            await ws.send_json(event)
             return True
         except Exception:  # noqa: BLE001
             logger.warning("Failed to send message to runner socket; clearing connection.")
-            self.runner_socket = None
-            self.runner_id = None
+            self.clear_runner(ws)
             return False
 
 

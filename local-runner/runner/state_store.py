@@ -126,8 +126,8 @@ class RunnerStateStore:
                     state = 'running',
                     result_json = NULL,
                     updated_at = excluded.updated_at
-                WHERE excluded.fencing_token >= local_jobs.fencing_token
-                  AND local_jobs.state != 'completed_pending_upload';
+                WHERE excluded.fencing_token > local_jobs.fencing_token
+                   OR (excluded.fencing_token = local_jobs.fencing_token AND local_jobs.state = 'running');
                 """,
                 (
                     job_id,
