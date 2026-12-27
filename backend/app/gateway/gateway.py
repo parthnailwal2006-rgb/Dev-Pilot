@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
 import logging
 import re
 import secrets
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -17,6 +19,29 @@ from app.gateway.registry import ModelSpec, select_candidates
 
 logger = logging.getLogger("devpilot.gateway")
 RETRY_DELAYS = (30.0, 60.0, 120.0, 240.0)
+_MAX_CACHED_CLIENTS = 32
+_client_cache: dict[tuple[str, str, float, str], Any] = {}
+
+
+def clear_client_cache() -> None:
+    """Clear cached LLM client objects (useful for tests or key rotation)."""
+    _client_cache.clear()
+
+
+def _key_fingerprint(raw_key: str | None) -> str:
+    if not raw_key:
+        return ""
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:12]
+
+
+def _get_provider_key(provider: str) -> str | None:
+    if provider == "groq":
+        return settings.groq_api_key
+    if provider == "nvidia":
+        return settings.nvidia_api_key
+    if provider == "openrouter":
+        return settings.openrouter_api_key
+    return None
 
 
 def _jitter(min_s: float = 0.5, max_s: float = 3.0) -> float:
@@ -25,12 +50,23 @@ def _jitter(min_s: float = 0.5, max_s: float = 3.0) -> float:
 
 
 def _build_client(spec: ModelSpec, temperature: float = 0.0) -> Any:
+    cache_key = (
+        spec.provider,
+        spec.model_id,
+        temperature,
+        _key_fingerprint(_get_provider_key(spec.provider)),
+    )
+    cached = _client_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    client: Any
     if spec.provider == "groq":
         api_key = SecretStr(settings.groq_api_key) if settings.groq_api_key else None
-        return ChatGroq(model=spec.model_id, api_key=api_key, temperature=temperature)
-    if spec.provider == "nvidia":
-        return ChatNVIDIA(model=spec.model_id, api_key=settings.nvidia_api_key, temperature=temperature)
-    if spec.provider == "openrouter":
+        client = ChatGroq(model=spec.model_id, api_key=api_key, temperature=temperature)
+    elif spec.provider == "nvidia":
+        client = ChatNVIDIA(model=spec.model_id, api_key=settings.nvidia_api_key, temperature=temperature)
+    elif spec.provider == "openrouter":
         try:
             from langchain_openai import ChatOpenAI  # type: ignore[import-not-found]
         except ImportError as exc:
@@ -40,13 +76,20 @@ def _build_client(spec: ModelSpec, temperature: float = 0.0) -> Any:
                 503,
             ) from exc
         api_key = SecretStr(settings.openrouter_api_key) if settings.openrouter_api_key else None
-        return ChatOpenAI(
+        client = ChatOpenAI(
             model=spec.model_id,
             api_key=api_key,
             base_url="https://openrouter.ai/api/v1",
             temperature=temperature,
         )
-    raise AppError("UNSUPPORTED_PROVIDER", f"Unsupported chat provider: {spec.provider}", 500)
+    else:
+        raise AppError("UNSUPPORTED_PROVIDER", f"Unsupported chat provider: {spec.provider}", 500)
+
+    if len(_client_cache) >= _MAX_CACHED_CLIENTS:
+        oldest_key = next(iter(_client_cache))
+        _client_cache.pop(oldest_key, None)
+    _client_cache[cache_key] = client
+    return client
 
 
 def _extract_tokens(result: Any) -> int:
@@ -100,6 +143,7 @@ async def invoke_chat(
     last_client_error: AppError | None = None
     saw_non_retryable = False
     excluded: set[tuple[str, str]] = set()
+    deadline = time.monotonic() + settings.llm_max_retry_seconds
     for retry_idx in range(len(RETRY_DELAYS) + 1):
         tried_any = False
         all_daily_exhausted = True
@@ -194,7 +238,11 @@ async def invoke_chat(
             ) from last_error
 
         if retry_idx < len(RETRY_DELAYS):
-            wait_s = RETRY_DELAYS[retry_idx] + _jitter()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("LLM retry budget (%.1fs) exhausted; failing fast", settings.llm_max_retry_seconds)
+                break
+            wait_s = min(RETRY_DELAYS[retry_idx] + _jitter(), remaining)
             logger.info(
                 "All candidates cooling (tried_any=%s); sleeping %.1fs before retry %s",
                 tried_any,
@@ -230,6 +278,7 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
     )
 
     last_error: Exception | None = None
+    deadline = time.monotonic() + settings.llm_max_retry_seconds
     for retry_idx in range(len(RETRY_DELAYS) + 1):
         if await rate_limiter.is_daily_exhausted(spec):
             raise AppError("EMBEDDING_QUOTA_EXHAUSTED", "Daily Gemini embedding quota exhausted.", 503)
@@ -256,6 +305,10 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
                 )
                 await rate_limiter.mark_cooldown(spec, cooldown + _jitter())
         if retry_idx < len(RETRY_DELAYS):
-            await asyncio.sleep(RETRY_DELAYS[retry_idx] + _jitter())
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("Embedding retry budget (%.1fs) exhausted; failing fast", settings.llm_max_retry_seconds)
+                break
+            await asyncio.sleep(min(RETRY_DELAYS[retry_idx] + _jitter(), remaining))
 
     raise AppError("EMBEDDING_EXHAUSTED", "Gemini embedding failed after retries.", 503) from last_error

@@ -20,6 +20,7 @@ Security controls:
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -122,6 +123,14 @@ def _load_trusted_image(spec: JobSpec) -> str:
             raise ValueError(
                 f"Failed to load trusted pinned image config from {_PINNED_IMAGES_FILE}: {exc}"
             ) from exc
+    require_pinned = os.environ.get("APP_ENV", "").strip().lower() == "production" or os.environ.get(
+        "RUNNER_REQUIRE_PINNED_IMAGES", ""
+    ).strip().lower() in {"1", "true", "yes"}
+    if require_pinned:
+        raise ValueError(
+            f"Pinned image config {_PINNED_IMAGES_FILE} is required in production; "
+            f"refusing mutable fallback tag '{spec.default_image}'."
+        )
     return spec.default_image
 
 

@@ -12,6 +12,26 @@ from app.ws.hub import hub
 MAX_TESTING_ITERS = 3
 POLL_MAX_ATTEMPTS = 60
 POLL_INTERVAL_SECONDS = 2.0
+FALLBACK_POLL_INTERVAL_SECONDS = 10.0
+
+# In-process wake-up events signaled by /api/runner/jobs/{job_id}/result and /cancel
+# so polling loops wake immediately instead of burning Neon queries every 2s.
+_run_wake_events: dict[str, asyncio.Event] = {}
+
+
+def signal_run_jobs_updated(run_id: str) -> None:
+    """Wake any active job-polling coroutine for ``run_id``."""
+    event = _run_wake_events.get(run_id)
+    if event is not None:
+        event.set()
+
+
+def _get_or_create_wake_event(run_id: str) -> asyncio.Event:
+    event = _run_wake_events.get(run_id)
+    if event is None:
+        event = asyncio.Event()
+        _run_wake_events[run_id] = event
+    return event
 
 # Map execution job types to canonical tool names accepted by manager.py::_classify_finding()
 _JOB_TOOL_MAP: dict[str, tuple[str, str, bool]] = {
@@ -68,7 +88,7 @@ def _interpret_completed_job(
     has_failure = (
         passed_flag is False
         or (has_valid_exit_code and exit_code != 0)
-        or (has_valid_failed_count and failed_count > 0)
+        or (isinstance(failed_count, int) and not isinstance(failed_count, bool) and failed_count > 0)
     )
     if not has_failure:
         explicit_pass = passed_flag is True or (
@@ -193,25 +213,43 @@ async def _enqueue_and_poll_jobs(
     rows: list[tuple[Any, ...]] = []
     timed_out = True
     cancelled = False
-    for _ in range(POLL_MAX_ATTEMPTS):
-        await asyncio.sleep(POLL_INTERVAL_SECONDS)
-        if await _is_run_cancelled(run_id):
-            cancelled = True
-            timed_out = False
-            break
-        async with get_pool().connection() as conn, conn.cursor() as cur:
-            await cur.execute(
-                """
-                SELECT id, job_type, status, result_json, error_code
-                FROM execution_jobs
-                WHERE run_id = %s AND id = ANY(%s::uuid[]);
-                """,
-                (run_id, job_ids),
-            )
-            rows = await cur.fetchall()
-        if len(rows) == len(job_ids) and all(r[2] in TERMINAL_JOB_STATUSES for r in rows):
-            timed_out = False
-            break
+    deadline = asyncio.get_running_loop().time() + (POLL_MAX_ATTEMPTS * POLL_INTERVAL_SECONDS)
+    wake_event = _get_or_create_wake_event(run_id)
+    try:
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            wake_event.clear()
+            try:
+                await asyncio.wait_for(
+                    wake_event.wait(),
+                    timeout=min(FALLBACK_POLL_INTERVAL_SECONDS, remaining),
+                )
+            except TimeoutError:
+                pass
+            async with get_pool().connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    """
+                    SELECT r.status, j.id, j.job_type, j.status, j.result_json, j.error_code
+                    FROM runs r
+                    LEFT JOIN execution_jobs j
+                        ON j.run_id = r.id AND j.id = ANY(%s::uuid[])
+                    WHERE r.id = %s;
+                    """,
+                    (job_ids, run_id),
+                )
+                combined_rows = await cur.fetchall()
+            if combined_rows and combined_rows[0][0] == "cancelled":
+                cancelled = True
+                timed_out = False
+                break
+            rows = [r[1:] for r in combined_rows if r[1] is not None]
+            if len(rows) == len(job_ids) and all(r[2] in TERMINAL_JOB_STATUSES for r in rows):
+                timed_out = False
+                break
+    finally:
+        _run_wake_events.pop(run_id, None)
 
     findings: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []

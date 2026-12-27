@@ -45,8 +45,8 @@ async def init_pool() -> AsyncConnectionPool:
 
         pool = AsyncConnectionPool(
             conninfo=settings.database_url,
-            min_size=1,
-            max_size=5,
+            min_size=settings.db_pool_min_size,
+            max_size=settings.db_pool_max_size,
             timeout=DEFAULT_ATTEMPT_TIMEOUT,
             open=False,
             kwargs={"autocommit": True, "prepare_threshold": 0},

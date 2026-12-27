@@ -249,6 +249,37 @@ async def _recover_existing_job(
         active_ids.discard(record.job_id)
 
 
+async def fetch_job_workspace(
+    client: httpx.AsyncClient,
+    cfg: RunnerSettings,
+    headers: dict[str, str],
+    job_id: str,
+    fencing_token: int,
+) -> dict[str, str]:
+    """Fetch materialized repository files (with patch_diff already applied) from the backend."""
+    resp = await client.get(
+        f"{cfg.backend_base_url}/api/runner/jobs/{job_id}/workspace",
+        headers=headers,
+        params={"fencing_token": fencing_token},
+        timeout=60.0,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(
+            f"Workspace fetch failed for job {job_id} (HTTP {resp.status_code}): {resp.text[:300]}"
+        )
+    body = _parse_json_dict(resp, f"/jobs/{job_id}/workspace")
+    raw_files = body.get("files") if body else None
+    if not isinstance(raw_files, dict) or not raw_files:
+        raise RuntimeError(f"Workspace snapshot for job {job_id} returned no files.")
+    files: dict[str, str] = {}
+    for rel_path, content in raw_files.items():
+        if isinstance(rel_path, str) and isinstance(content, str):
+            files[rel_path] = content
+    if not files:
+        raise RuntimeError(f"Workspace snapshot for job {job_id} contained no valid text files.")
+    return files
+
+
 async def _execute_claimed_job(
     cfg: RunnerSettings,
     headers: dict[str, str],
@@ -327,7 +358,9 @@ async def _execute_claimed_job(
             except httpx.HTTPError as exc:
                 logger.warning("Could not mark job %s running (%s); continuing locally.", job_id, exc)
 
+            workspace_files = await fetch_job_workspace(client, cfg, headers, job_id, fencing_token)
             with SandboxWorkspace() as ws:
+                ws.prepare_files(workspace_files)
                 raw_result = await asyncio.to_thread(
                     run_docker_job,
                     job_type,

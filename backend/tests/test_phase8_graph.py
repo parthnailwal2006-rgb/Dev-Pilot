@@ -542,8 +542,8 @@ async def test_execute_run_marks_whitespace_only_patch_completed(
     executed_sql: list[str] = []
 
     class _FakeGraph:
-        async def ainvoke(self, *args, **kwargs):
-            return {"proposed_patch_diff": "   \n  ", "final_report": None}
+        async def astream(self, *args, **kwargs):
+            yield {"aggregate_report": {"proposed_patch_diff": "   \n  ", "final_report": None}}
 
     @asynccontextmanager
     async def fake_lock(_tid):
@@ -590,8 +590,8 @@ async def test_resume_run_marks_failed_when_create_pr_returns_errors(
     from app.api import runs
 
     class _FakeGraph:
-        async def ainvoke(self, *args, **kwargs):
-            return {"errors": [{"code": "EMPTY_PATCH", "message": "No patch diff to commit."}]}
+        async def astream(self, *args, **kwargs):
+            yield {"create_pr": {"errors": [{"code": "EMPTY_PATCH", "message": "No patch diff to commit."}]}}
 
     @asynccontextmanager
     async def fake_lock(_tid):

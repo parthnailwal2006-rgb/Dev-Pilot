@@ -9,7 +9,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
 from runner.container_manager import (
     _read_stream_bounded,
     execute_container_lifecycle,
@@ -231,5 +230,20 @@ def test_load_trusted_image_rejects_non_dict_and_flag_like_values(tmp_path: Path
     with (
         patch("runner.executor._PINNED_IMAGES_FILE", flag_json),
         pytest.raises(ValueError, match="Missing or invalid pinned digest"),
+    ):
+        _load_trusted_image(spec)
+
+
+def test_load_trusted_image_requires_pinned_file_in_production(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from runner.executor import JOB_CONFIG, _load_trusted_image
+
+    spec = JOB_CONFIG["python_static"]
+    missing = tmp_path / "does_not_exist.json"
+    monkeypatch.setenv("APP_ENV", "production")
+    with (
+        patch("runner.executor._PINNED_IMAGES_FILE", missing),
+        pytest.raises(ValueError, match="required in production"),
     ):
         _load_trusted_image(spec)

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
+UI_BROADCAST_TIMEOUT_SECONDS = 5.0
 
 
 class ConnectionHub:
@@ -30,14 +32,21 @@ class ConnectionHub:
         return False
 
     async def broadcast_ui(self, event: dict[str, Any]) -> None:
-        dead: list[WebSocket] = []
-        for ws in list(self.ui_sockets):
+        sockets = list(self.ui_sockets)
+        if not sockets:
+            return
+
+        async def _send_one(ws: WebSocket) -> WebSocket | None:
             try:
-                await ws.send_json(event)
+                await asyncio.wait_for(ws.send_json(event), timeout=UI_BROADCAST_TIMEOUT_SECONDS)
+                return None
             except Exception:  # noqa: BLE001
-                dead.append(ws)
-        for ws in dead:
-            self.ui_sockets.discard(ws)
+                return ws
+
+        results = await asyncio.gather(*(_send_one(ws) for ws in sockets))
+        for dead_ws in results:
+            if dead_ws is not None:
+                self.ui_sockets.discard(dead_ws)
 
     async def notify_runner(self, event: dict[str, Any]) -> bool:
         ws = self.runner_socket

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Check, X } from "lucide-react";
 import toast from "react-hot-toast";
 import Layout from "../components/Layout";
@@ -8,7 +8,9 @@ import { apiRequest } from "../api/httpClient";
 
 export default function ApprovalPage() {
   const { runId } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const [runStatus, setRunStatus] = useState(null);
   const [approval, setApproval] = useState(null);
   const [branchName, setBranchName] = useState("");
   const [prTitle, setPrTitle] = useState("");
@@ -17,9 +19,13 @@ export default function ApprovalPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
+  const stageHint = searchParams.get("stage");
+  const isDocConsentStage = stageHint === "confirm_pr" || runStatus === "awaiting_doc_consent";
+
   useEffect(() => {
     let active = true;
     (async () => {
+      setRunStatus(null);
       setApproval(null);
       setBranchName("");
       setPrTitle("");
@@ -27,6 +33,13 @@ export default function ApprovalPage() {
       setLoading(true);
       setError(null);
       try {
+        const runData = await apiRequest(`/api/runs/${runId}`);
+        if (!active) return;
+        setRunStatus(runData?.status || null);
+        if (stageHint === "confirm_pr" || runData?.status === "awaiting_doc_consent") {
+          setApproval({ approval_status: "pending", diffs: "" });
+          return;
+        }
         const data = await apiRequest(`/api/runs/${runId}/approval`);
         if (!active) return;
         setApproval(data);
@@ -42,12 +55,12 @@ export default function ApprovalPage() {
       }
     })();
     return () => { active = false; };
-  }, [runId]);
+  }, [runId, stageHint]);
 
   async function submitDecision(decision) {
     if (!approval) return;
     setError(null);
-    if (decision === "approve" && (!branchName.trim() || !prTitle.trim())) {
+    if (!isDocConsentStage && decision === "approve" && (!branchName.trim() || !prTitle.trim())) {
       const msg = "Branch name and PR title are required before approving.";
       setError(msg);
       toast.error(msg);
@@ -55,22 +68,40 @@ export default function ApprovalPage() {
     }
     setSubmitting(true);
     const toastId = toast.loading(
-      decision === "approve" ? "Approving & creating PR..." : "Rejecting proposed changes..."
+      isDocConsentStage
+        ? decision === "approve"
+          ? "Confirming documentation & PR preparation..."
+          : "Skipping documentation & finishing run..."
+        : decision === "approve"
+          ? "Approving & creating PR..."
+          : "Rejecting proposed changes..."
     );
     try {
+      const payload = isDocConsentStage
+        ? {
+            decision,
+            stage: "confirm_pr",
+            comment: comment.trim() || undefined,
+          }
+        : {
+            decision,
+            stage: "pr_approval",
+            branch_name: branchName.trim(),
+            pr_title: prTitle.trim(),
+            comment: comment.trim() || undefined,
+          };
       await apiRequest(`/api/runs/${runId}/approval`, {
         method: "POST",
-        body: JSON.stringify({
-          decision,
-          branch_name: branchName.trim(),
-          pr_title: prTitle.trim(),
-          comment: comment.trim() || undefined,
-        }),
+        body: JSON.stringify(payload),
       });
       toast.success(
-        decision === "approve"
-          ? "Approved! Resuming workflow to create PR."
-          : "Changes rejected.",
+        isDocConsentStage
+          ? decision === "approve"
+            ? "Confirmed! Generating docs and preparing PR."
+            : "Docs and PR skipped."
+          : decision === "approve"
+            ? "Approved! Resuming workflow to create PR."
+            : "Changes rejected.",
         { id: toastId }
       );
       navigate(`/runs/${runId}`);
@@ -100,6 +131,50 @@ export default function ApprovalPage() {
           <div className="card muted">Loading proposed changes...</div>
         ) : !approval ? (
           <div className="card muted">No pending approval found for this run.</div>
+        ) : isDocConsentStage ? (
+          <>
+            <div className="card stack">
+              <div className="space-between">
+                <strong>Step 1 of 2: Documentation &amp; PR Confirmation</strong>
+                <span className="badge badge-static">Status: {runStatus || "awaiting_doc_consent"}</span>
+              </div>
+              <p className="muted" style={{ margin: 0 }}>
+                Your report and code fix are ready. Confirm whether DevPilot should generate documentation
+                updates and prepare a Pull Request for your final review.
+              </p>
+              <label>
+                <strong>Comment (optional)</strong>
+                <textarea
+                  className="textarea"
+                  rows={2}
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  disabled={submitting}
+                />
+              </label>
+            </div>
+
+            <div className="row">
+              <button
+                type="button"
+                className="btn btn-success"
+                disabled={submitting}
+                onClick={() => submitDecision("approve")}
+              >
+                <Check size={16} />
+                {submitting ? "Submitting..." : "Generate Docs & Prepare PR"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={submitting}
+                onClick={() => submitDecision("reject")}
+              >
+                <X size={16} />
+                Skip Docs &amp; Finish
+              </button>
+            </div>
+          </>
         ) : (
           <>
             <div className="card stack">

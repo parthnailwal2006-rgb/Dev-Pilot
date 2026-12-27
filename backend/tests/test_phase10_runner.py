@@ -77,8 +77,8 @@ async def test_submit_result_rejects_stale_fencing_token() -> None:
     job_id = uuid4()
     cur = _FakeCursor(
         fetchone_seq=[
-            # status, idempotency_key, lease_owner, fencing_token, attempt_count, max_attempts
-            ("running", "idem-1", "runner-2", 2, 2, 3),
+            # run_id, status, idempotency_key, lease_owner, fencing_token, attempt_count, max_attempts
+            (str(uuid4()), "running", "idem-1", "runner-2", 2, 2, 3),
         ]
     )
     body = JobResultBody(
@@ -103,7 +103,7 @@ async def test_submit_result_handles_duplicate_terminal_idempotently() -> None:
     job_id = uuid4()
     cur = _FakeCursor(
         fetchone_seq=[
-            ("completed", "idem-1", None, 1, 1, 2),
+            (str(uuid4()), "completed", "idem-1", None, 1, 1, 2),
         ]
     )
     body = JobResultBody(
@@ -128,7 +128,7 @@ async def test_submit_result_requeues_retryable_infra_error() -> None:
     job_id = uuid4()
     cur = _FakeCursor(
         fetchone_seq=[
-            ("running", "idem-1", "runner-1", 1, 1, 3),
+            (str(uuid4()), "running", "idem-1", "runner-1", 1, 1, 3),
         ]
     )
     body = JobResultBody(
@@ -157,7 +157,7 @@ async def test_submit_result_fails_retryable_infra_error_when_exhausted() -> Non
     job_id = uuid4()
     cur = _FakeCursor(
         fetchone_seq=[
-            ("running", "idem-1", "runner-1", 2, 2, 2),
+            (str(uuid4()), "running", "idem-1", "runner-1", 2, 2, 2),
         ]
     )
     body = JobResultBody(

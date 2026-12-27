@@ -83,10 +83,15 @@ export default function RunDetailPage() {
         msg.run_id === runId
       ) {
         if (msg.type === "run.approval_required") {
-          toast("Human approval required before creating PR.", {
-            icon: "⚠️",
-            id: `approval-required-${runId}`,
-          });
+          toast(
+            msg.stage === "confirm_pr"
+              ? "Confirmation required before generating docs and preparing PR."
+              : "Human approval required before creating PR.",
+            {
+              icon: "⚠️",
+              id: `approval-required-${runId}`,
+            }
+          );
         } else if (msg.type === "run.completed") {
           toast.success("Analysis run completed!", {
             id: `run-completed-${runId}`,
@@ -113,7 +118,7 @@ export default function RunDetailPage() {
     }
   }
 
-  const canCancel = run && ["queued", "running", "awaiting_approval"].includes(run.status);
+  const canCancel = run && ["queued", "running", "awaiting_doc_consent", "awaiting_approval"].includes(run.status);
 
   return (
     <Layout>
@@ -127,6 +132,11 @@ export default function RunDetailPage() {
             <Link to={`/runs/${runId}/review`}>
               <button type="button" className="btn">View Report</button>
             </Link>
+            {run?.status === "awaiting_doc_consent" && (
+              <Link to={`/runs/${runId}/approval?stage=confirm_pr`}>
+                <button type="button" className="btn btn-primary">Confirm Docs &amp; PR</button>
+              </Link>
+            )}
             {run?.status === "awaiting_approval" && (
               <Link to={`/runs/${runId}/approval`}>
                 <button type="button" className="btn btn-primary">Review &amp; Approve PR</button>

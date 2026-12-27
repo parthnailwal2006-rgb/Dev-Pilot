@@ -254,7 +254,7 @@ def _is_daemon_unavailable_error(stderr: str) -> bool:
     )
 
 
-def inspect_container_state(container_name: str) -> tuple[Literal["running", "exited", "missing"], int | None]:
+def inspect_container_state(container_name: str) -> tuple[Literal["running", "exited", "missing", "unknown"], int | None]:
     """Inspect an existing container's state without modifying or removing it.
 
     Used during startup reconciliation (Scenario 1) to discover whether a

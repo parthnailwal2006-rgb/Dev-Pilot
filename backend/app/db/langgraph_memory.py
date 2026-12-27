@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.store.postgres.aio import AsyncPostgresStore
 
 from app.db.pool import close_pool, get_pool, init_pool
@@ -38,7 +39,11 @@ async def acquire_thread_lock(thread_id: str) -> AsyncIterator[None]:
 
 def get_checkpointer() -> AsyncPostgresSaver:
     """Return an AsyncPostgresSaver backed by the shared application pool."""
-    return AsyncPostgresSaver(conn=cast(Any, get_pool()))
+    # Explicitly disable pickle fallback; langgraph-checkpoint 2.1.2 does not yet accept allowed_objects.
+    return AsyncPostgresSaver(
+        conn=cast(Any, get_pool()),
+        serde=JsonPlusSerializer(pickle_fallback=False),
+    )
 
 
 def get_store() -> AsyncPostgresStore:

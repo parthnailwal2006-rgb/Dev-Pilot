@@ -13,6 +13,11 @@ class Settings(BaseSettings):
 
     # Neon PostgreSQL (SSL required in production)
     database_url: str = Field(min_length=1)
+    db_pool_min_size: int = Field(default=1, ge=1)
+    db_pool_max_size: int = Field(default=10, ge=1)
+
+    # Bounded wall-clock retry budget for LLM/embedding invocations
+    llm_max_retry_seconds: float = Field(default=60.0, gt=0)
 
     # Auth & Session (single-user allowlist)
     session_secret: str = Field(min_length=1)
@@ -89,6 +94,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secret_lengths(self) -> "Settings":
+        if self.db_pool_max_size < self.db_pool_min_size:
+            raise ValueError("DB_POOL_MAX_SIZE must be >= DB_POOL_MIN_SIZE.")
         if self.app_env.lower() == "production":
             if len(self.session_secret) < 32:
                 raise ValueError("SESSION_SECRET must be at least 32 characters in production.")

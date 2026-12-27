@@ -3,22 +3,34 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
+from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, Query, WebSocket, WebSocketDisconnect
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from app.core.config import settings
 from app.core.errors import AppError
 from app.core.security import (
+    decrypt_token,
     extract_session_from_ws,
     get_current_session,
     verify_runner_bearer,
 )
 from app.db.pool import get_pool
+from app.graph.testing_subgraph import signal_run_jobs_updated
+from app.mcp.github_read import (
+    create_github_client,
+    get_file_content,
+    get_repo_tree,
+)
+from app.mcp.patch_applier import apply_file_patch, parse_unified_diff
+from app.rag.chunker import should_index_file
 from app.ws.hub import hub
 
 logger = logging.getLogger(__name__)
@@ -30,8 +42,69 @@ LEASE_DURATION_SECONDS = 60
 INFRA_RETRY_BASE_SECONDS = 15
 INFRA_RETRY_MAX_SECONDS = 120
 DEFAULT_RUNNER_ID = "windows-local-1"
+MAX_JOB_LOG_BYTES = 8192
+MAX_WORKSPACE_FILES = 200
+MAX_WORKSPACE_FILE_BYTES = 200_000
+MAX_WORKSPACE_TOTAL_BYTES = 8_000_000
+MAX_WORKSPACE_FETCH_CONCURRENCY = 8
+MAX_RESULT_JSON_BYTES = 1_048_576  # 1 MiB cap on runner result_json payload
 
 TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
+
+
+def _normalize_origin(raw: str | None) -> tuple[str, str, int | None] | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    parsed = urlparse(raw.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    return (parsed.scheme.lower(), parsed.hostname.lower(), port)
+
+
+def _is_allowed_ws_origin(origin_header: str | None) -> bool:
+    """Reject missing or cross-origin WebSocket upgrades (CSWSH defense)."""
+    actual = _normalize_origin(origin_header)
+    expected = _normalize_origin(settings.frontend_origin)
+    return actual is not None and expected is not None and actual == expected
+
+
+def _sanitize_job_log_event(msg: dict[str, Any]) -> dict[str, Any] | None:
+    """Validate required fields and cap payload size on incoming job.log frames."""
+    run_id = msg.get("run_id")
+    if not isinstance(run_id, str) or not run_id.strip() or len(run_id) > 128:
+        return None
+    raw_text = msg.get("line") if isinstance(msg.get("line"), str) else msg.get("message")
+    if not isinstance(raw_text, str):
+        return None
+
+    encoded = raw_text.encode("utf-8")
+    truncated = len(encoded) > MAX_JOB_LOG_BYTES
+    if truncated:
+        safe_text = encoded[:MAX_JOB_LOG_BYTES].decode("utf-8", errors="ignore")
+    else:
+        safe_text = raw_text
+
+    sanitized: dict[str, Any] = {
+        "type": "job.log",
+        "run_id": run_id.strip(),
+        "line": safe_text,
+        "message": safe_text,
+    }
+    if truncated:
+        sanitized["truncated"] = True
+    job_id = msg.get("job_id")
+    if isinstance(job_id, str) and len(job_id) <= 128:
+        sanitized["job_id"] = job_id
+    stream = msg.get("stream")
+    if stream in {"stdout", "stderr", "system"}:
+        sanitized["stream"] = stream
+    level = msg.get("level")
+    if level in {"info", "warn", "warning", "error", "debug"}:
+        sanitized["level"] = level
+    return sanitized
 
 
 class JobStartBody(BaseModel):
@@ -49,6 +122,16 @@ class JobResultBody(BaseModel):
     error_code: str | None = Field(default=None, max_length=64)
     error_message: str | None = Field(default=None, max_length=1000)
     retryable: bool = False
+
+    @field_validator("result_json")
+    @classmethod
+    def validate_result_json_size(cls, value: dict[str, Any]) -> dict[str, Any]:
+        encoded_size = len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+        if encoded_size > MAX_RESULT_JSON_BYTES:
+            raise ValueError(
+                f"result_json exceeds maximum allowed size of {MAX_RESULT_JSON_BYTES} bytes."
+            )
+        return value
 
 
 class SyncJobItem(BaseModel):
@@ -194,7 +277,7 @@ async def reconcile_runner_sync(payload: RunnerSyncBody) -> dict[str, Any]:
                 decisions.append({"job_id": job_uuid, "action": "stop", "reason": "stale_fencing_token"})
                 continue
 
-            if db_status == "pending" or db_owner is None:
+            if db_status == "pending" or not isinstance(db_owner, str) or not db_owner:
                 decisions.append({"job_id": job_uuid, "action": "stop", "reason": "lease_released"})
                 continue
 
@@ -407,6 +490,138 @@ async def mark_job_running(
     return {"job_id": job_id_str, "started": True}
 
 
+@router.get("/api/runner/jobs/{job_id}/workspace")
+async def get_job_workspace(
+    job_id: UUID,
+    fencing_token: int | None = Query(default=None, ge=1),
+    authorization: str | None = Header(default=None),
+    x_runner_id: str = Header(default=DEFAULT_RUNNER_ID),
+) -> dict[str, Any]:
+    """Fetch repository snapshot at commit_sha (with patch_diff applied) for an active leased job."""
+    if not verify_runner_bearer(authorization):
+        raise AppError("UNAUTHORIZED_RUNNER", "Invalid runner token.", 401)
+
+    job_id_str = str(job_id)
+    async with get_pool().connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT j.status,
+                   j.lease_owner,
+                   j.fencing_token,
+                   j.payload_json,
+                   r.full_name,
+                   r.last_indexed_sha,
+                   u.encrypted_github_token
+            FROM execution_jobs j
+            JOIN runs rn ON rn.id = j.run_id
+            JOIN repositories r ON r.id = rn.repo_id
+            JOIN users u ON u.id = rn.user_id
+            WHERE j.id = %s;
+            """,
+            (job_id_str,),
+        )
+        row = await cur.fetchone()
+
+    if row is None:
+        raise AppError("JOB_NOT_FOUND", "Execution job not found.", 404)
+
+    db_status, db_owner, db_token, payload_json, full_name, last_indexed_sha, encrypted_token = row
+    if db_status not in ("leased", "running") or db_owner != x_runner_id:
+        raise AppError("LEASE_NOT_OWNED", "Runner does not hold an active lease for this job.", 409)
+    if fencing_token is not None and int(fencing_token) != int(db_token):
+        raise AppError("STALE_FENCING_TOKEN", "Fencing token does not match active lease.", 409)
+
+    payload = payload_json if isinstance(payload_json, dict) else {}
+    target_repo = str(payload.get("full_name") or full_name or "").strip()
+    commit_sha = str(payload.get("commit_sha") or last_indexed_sha or "").strip()
+    patch_diff = str(payload.get("patch_diff") or "").strip()
+
+    if not target_repo or not commit_sha:
+        raise AppError(
+            "MISSING_WORKSPACE_REF",
+            "Missing repository name or indexed commit_sha for workspace materialization.",
+            409,
+        )
+
+    token = decrypt_token(encrypted_token)
+    files: dict[str, str] = {}
+    total_bytes = 0
+    truncated = False
+
+    async with create_github_client() as client:
+        tree = await get_repo_tree(token, target_repo, commit_sha, client=client)
+        candidate_paths: list[str] = []
+        for entry in tree.tree:
+            if entry.type != "blob":
+                continue
+            if entry.size > MAX_WORKSPACE_FILE_BYTES:
+                truncated = True
+                continue
+            if not should_index_file(entry.path, entry.size):
+                continue
+            candidate_paths.append(entry.path)
+        if len(candidate_paths) > MAX_WORKSPACE_FILES:
+            candidate_paths = candidate_paths[:MAX_WORKSPACE_FILES]
+            truncated = True
+
+        sem = asyncio.Semaphore(MAX_WORKSPACE_FETCH_CONCURRENCY)
+
+        async def _fetch_one(rel_path: str) -> tuple[str, str | None]:
+            async with sem:
+                try:
+                    content = await get_file_content(
+                        token, target_repo, rel_path, ref=commit_sha, client=client
+                    )
+                    return rel_path, content
+                except AppError as exc:
+                    if exc.code in {
+                        "GITHUB_FILE_UNSUPPORTED",
+                        "GITHUB_INVALID_ENCODING",
+                        "GITHUB_NOT_FOUND",
+                    }:
+                        return rel_path, None
+                    raise
+
+        fetched_results = await asyncio.gather(*(_fetch_one(p) for p in candidate_paths))
+        for rel_path, content in fetched_results:
+            if content is None:
+                continue
+            encoded_len = len(content.encode("utf-8"))
+            if total_bytes + encoded_len > MAX_WORKSPACE_TOTAL_BYTES:
+                truncated = True
+                break
+            files[rel_path] = content
+            total_bytes += encoded_len
+
+        patch_applied = False
+        if patch_diff:
+            patches = parse_unified_diff(patch_diff)
+            for patch in patches:
+                if patch.is_new_file:
+                    files[patch.file_path] = apply_file_patch("", patch)
+                    continue
+                original = files.get(patch.file_path)
+                if original is None:
+                    original = await get_file_content(
+                        token,
+                        target_repo,
+                        patch.file_path,
+                        ref=commit_sha,
+                        client=client,
+                    )
+                files[patch.file_path] = apply_file_patch(original, patch)
+            patch_applied = True
+
+    return {
+        "job_id": job_id_str,
+        "full_name": target_repo,
+        "commit_sha": commit_sha,
+        "files": files,
+        "patch_applied": patch_applied,
+        "truncated": truncated,
+    }
+
+
 @router.post("/api/runner/jobs/{job_id}/result")
 async def submit_result(
     job_id: UUID,
@@ -418,10 +633,11 @@ async def submit_result(
         raise AppError("UNAUTHORIZED_RUNNER", "Invalid runner token.", 401)
 
     job_id_str = str(job_id)
+    run_id_to_wake: str | None = None
     async with get_pool().connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(
             """
-            SELECT status, idempotency_key, lease_owner, fencing_token, attempt_count, max_attempts
+            SELECT run_id, status, idempotency_key, lease_owner, fencing_token, attempt_count, max_attempts
             FROM execution_jobs
             WHERE id = %s
             FOR UPDATE;
@@ -432,7 +648,8 @@ async def submit_result(
         if row is None:
             return {"job_id": job_id_str, "applied": False, "reason": "not_found"}
 
-        db_status, db_idem, db_owner, db_token, attempt_count, max_attempts = row
+        db_run_id, db_status, db_idem, db_owner, db_token, attempt_count, max_attempts = row
+        run_id_to_wake = str(db_run_id)
 
         if db_idem != body.idempotency_key:
             return {"job_id": job_id_str, "applied": False, "reason": "idempotency_mismatch"}
@@ -444,8 +661,8 @@ async def submit_result(
         if body.fencing_token != db_token:
             return {"job_id": job_id_str, "applied": False, "reason": "stale_fencing_token"}
 
-        if db_status not in ("leased", "running") or db_owner != x_runner_id:
-            if db_status == "pending" or db_owner is None:
+        if db_status not in ("leased", "running") or not isinstance(db_owner, str) or db_owner != x_runner_id:
+            if db_status == "pending" or not isinstance(db_owner, str) or not db_owner:
                 return {"job_id": job_id_str, "applied": False, "reason": "stale_fencing_token"}
             return {"job_id": job_id_str, "applied": False, "reason": "owned_by_other_runner"}
 
@@ -502,31 +719,36 @@ async def submit_result(
                     db_token,
                 ),
             )
-            return {"job_id": job_id_str, "applied": True, "requeued": False, "final_status": "failed"}
-
-        # Completed execution (test pass/fail lives in exit_code/passed) or permanent failure.
-        await cur.execute(
-            """
-            UPDATE execution_jobs
-            SET status = %s,
-                lease_owner = NULL,
-                lease_expires_at = NULL,
-                result_json = %s,
-                error_code = %s,
-                last_error_message = %s,
-                updated_at = NOW()
-            WHERE id = %s AND fencing_token = %s;
-            """,
-            (
-                body.status,
-                Jsonb(body.result_json),
-                body.error_code,
-                body.error_message,
-                job_id_str,
-                db_token,
-            ),
-        )
-        return {"job_id": job_id_str, "applied": True, "final_status": body.status}
+            permanent_infra_fail = True
+        else:
+            permanent_infra_fail = False
+            # Completed execution (test pass/fail lives in exit_code/passed) or permanent failure.
+            await cur.execute(
+                """
+                UPDATE execution_jobs
+                SET status = %s,
+                    lease_owner = NULL,
+                    lease_expires_at = NULL,
+                    result_json = %s,
+                    error_code = %s,
+                    last_error_message = %s,
+                    updated_at = NOW()
+                WHERE id = %s AND fencing_token = %s;
+                """,
+                (
+                    body.status,
+                    Jsonb(body.result_json),
+                    body.error_code,
+                    body.error_message,
+                    job_id_str,
+                    db_token,
+                ),
+            )
+    if run_id_to_wake is not None:
+        signal_run_jobs_updated(run_id_to_wake)
+    if permanent_infra_fail:
+        return {"job_id": job_id_str, "applied": True, "requeued": False, "final_status": "failed"}
+    return {"job_id": job_id_str, "applied": True, "final_status": body.status}
 
 
 @router.websocket("/ws/runner")
@@ -581,7 +803,11 @@ async def ws_runner(websocket: WebSocket) -> None:
                 except Exception:
                     logger.exception("Failed to process runner.heartbeat message")
             elif mtype == "job.log":
-                await hub.broadcast_ui(msg)
+                safe_log = _sanitize_job_log_event(msg)
+                if safe_log is not None:
+                    await hub.broadcast_ui(safe_log)
+                else:
+                    logger.warning("Dropped malformed or invalid job.log frame from runner.")
     except (WebSocketDisconnect, TimeoutError):
         pass
     finally:
@@ -591,6 +817,9 @@ async def ws_runner(websocket: WebSocket) -> None:
 
 @router.websocket("/ws/ui")
 async def ws_ui(websocket: WebSocket) -> None:
+    if not _is_allowed_ws_origin(websocket.headers.get("origin")):
+        await websocket.close(code=4403)
+        return
     try:
         extract_session_from_ws(websocket)
     except Exception:  # noqa: BLE001
