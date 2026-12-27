@@ -24,8 +24,7 @@ from app.mcp.github_write import (
     create_branch_commit_and_pr,
     create_or_replace_pending_approval,
 )
-
-PATCH_DIFF_FILENAME = "DEVPILOT_PATCH.diff"
+from app.mcp.patch_applier import build_files_to_commit_from_diff
 
 
 def _combined_diff(state: DevPilotState) -> str:
@@ -52,17 +51,65 @@ async def confirm_pr_node(state: DevPilotState) -> dict[str, Any]:
 
 
 async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
-    """Persist SHA-256-bound pending approval via Phase 6.2 helper and pause via interrupt()."""
+    """Validate base `commit_sha`, apply diff in memory, persist SHA-256-bound approval, and pause."""
     diff = _combined_diff(state)
     if not diff:
         return {"pr_approval_status": "not_requested"}
 
-    proposed_branch = f"devpilot/run-{state['run_id'][:8]}"
+    run_id = state["run_id"]
+    async with get_pool().connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT u.encrypted_github_token,
+                   r.full_name,
+                   r.default_branch,
+                   r.last_indexed_sha
+            FROM runs rn
+            JOIN users u ON u.id = rn.user_id
+            JOIN repositories r ON r.id = rn.repo_id
+            WHERE rn.id = %s AND rn.user_id = %s;
+            """,
+            (run_id, state["user_id"]),
+        )
+        repo_row = await cur.fetchone()
+
+    if repo_row is None:
+        msg = "Missing repository context for patch application."
+        return {
+            "pr_approval_status": "not_requested",
+            "errors": [{"code": "PR_CONTEXT_MISSING", "message": msg}],
+            "execution_limitations": [msg],
+        }
+
+    encrypted_token, full_name, default_branch, last_indexed_sha = repo_row
+    base_commit_sha = str(state.get("commit_sha") or last_indexed_sha or "").strip()
+
+    try:
+        token = decrypt_token(encrypted_token)
+        files_to_commit = await build_files_to_commit_from_diff(
+            diff_text=diff,
+            token=token,
+            full_name=str(full_name),
+            default_branch=str(default_branch),
+            expected_commit_sha=base_commit_sha,
+        )
+    except AppError as exc:
+        async with get_pool().connection() as conn, conn.cursor() as cur:
+            await cur.execute(
+                "UPDATE runs SET status = 'failed', error_json = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
+                (Jsonb({"code": exc.code, "message": exc.message}), run_id),
+            )
+        return {
+            "pr_approval_status": "not_requested",
+            "errors": [{"code": exc.code, "message": exc.message}],
+            "execution_limitations": [exc.message],
+        }
+
+    proposed_branch = f"devpilot/run-{run_id[:8]}"
     proposed_pr_title = f"DevPilot AI: {state['user_request'][:60].strip()}"
-    files_to_commit = {PATCH_DIFF_FILENAME: diff}
 
     approval_meta = await create_or_replace_pending_approval(
-        run_id=state["run_id"],
+        run_id=run_id,
         user_id=state["user_id"],
         proposed_branch=proposed_branch,
         proposed_pr_title=proposed_pr_title,
@@ -72,14 +119,16 @@ async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
             "UPDATE runs SET status = 'awaiting_approval', updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
-            (state["run_id"],),
+            (run_id,),
         )
 
     decision = interrupt(
         {
             "stage": "pr_approval",
-            "run_id": state["run_id"],
+            "run_id": run_id,
             "diffs": diff,
+            "target_files": sorted(files_to_commit.keys()),
+            "base_commit_sha": base_commit_sha,
             "proposed_branch": proposed_branch,
             "proposed_pr_title": proposed_pr_title,
             "changeset_sha256": approval_meta["changeset_sha256"],
@@ -90,7 +139,7 @@ async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
 
 
 async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
-    """Execute write-gated GitHub PR creation only after authoritative DB approval claim."""
+    """Re-verify `commit_sha`, re-apply approved diff, and execute write-gated GitHub PR creation."""
     if state.get("pr_approval_status") != "approved":
         return {}
 
@@ -105,6 +154,7 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
                    r.github_repo_id,
                    r.full_name,
                    r.default_branch,
+                   r.last_indexed_sha,
                    a.status,
                    a.proposed_branch,
                    a.proposed_pr_title,
@@ -130,6 +180,7 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
         github_repo_id,
         full_name,
         default_branch,
+        last_indexed_sha,
         approval_db_status,
         proposed_branch,
         proposed_pr_title,
@@ -155,8 +206,16 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
     if not patch_diff:
         return {"errors": [{"code": "EMPTY_PATCH", "message": "No patch diff to commit."}]}
 
+    base_commit_sha = str(state.get("commit_sha") or last_indexed_sha or "").strip()
     try:
         token = decrypt_token(encrypted_token)
+        files_to_commit = await build_files_to_commit_from_diff(
+            diff_text=patch_diff,
+            token=token,
+            full_name=str(full_name),
+            default_branch=str(default_branch),
+            expected_commit_sha=base_commit_sha,
+        )
         pr_url = await create_branch_commit_and_pr(
             run_id=run_id,
             user_id=str(user_id),
@@ -165,8 +224,8 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
             base_branch=str(default_branch),
             new_branch=str(proposed_branch or f"devpilot/run-{run_id[:8]}"),
             pr_title=str(proposed_pr_title or f"DevPilot AI PR ({run_id[:8]})"),
-            pr_body=f"Automated PR from DevPilot AI run `{run_id}`.",
-            files_to_commit={PATCH_DIFF_FILENAME: patch_diff},
+            pr_body=f"Automated PR from DevPilot AI run `{run_id}` (base `{base_commit_sha[:8]}`).",
+            files_to_commit=files_to_commit,
             github_repo_id=int(github_repo_id) if github_repo_id is not None else None,
         )
     except AppError as exc:

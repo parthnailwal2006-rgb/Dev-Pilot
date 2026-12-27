@@ -263,12 +263,19 @@ async def test_two_step_hitl_approve_runs_docs_then_pr_approval(
     monkeypatch.setattr(main_graph, "build_testing_subgraph", lambda: fake_test)
     monkeypatch.setattr(main_graph, "documentation_node", fake_doc)
     monkeypatch.setattr(main_graph, "aggregate_report_node", fake_noop)
+    monkeypatch.setattr(main_graph, "decrypt_token", lambda _enc: "ghp_test")
     monkeypatch.setattr(
         main_graph,
-        "create_or_replace_pending_approval",
-        AsyncMock(return_value={"changeset_sha256": "abc123"}),
+        "build_files_to_commit_from_diff",
+        AsyncMock(return_value={"x.py": "2\n", "README.md": "doc\n"}),
     )
-    monkeypatch.setattr(main_graph, "get_pool", lambda: _FakePool())
+    approval_mock = AsyncMock(return_value={"changeset_sha256": "abc123"})
+    monkeypatch.setattr(main_graph, "create_or_replace_pending_approval", approval_mock)
+    monkeypatch.setattr(
+        main_graph,
+        "get_pool",
+        lambda: _FakePool(row=("enc", "owner/repo", "main", "sha123456")),
+    )
     monkeypatch.setattr(main_graph, "create_pr_node", create_pr_mock)
 
     graph = main_graph.build_main_graph(checkpointer=MemorySaver())
@@ -278,6 +285,7 @@ async def test_two_step_hitl_approve_runs_docs_then_pr_approval(
             "run_id": str(uuid4()),
             "user_id": str(uuid4()),
             "repo_id": str(uuid4()),
+            "commit_sha": "sha123456",
             "user_request": "Fix bug and update README",
             "include_docs": True,
         },
@@ -289,6 +297,8 @@ async def test_two_step_hitl_approve_runs_docs_then_pr_approval(
     assert doc_called is True
     assert second["__interrupt__"][0].value["stage"] == "pr_approval"
     assert "README.md" in second["__interrupt__"][0].value["diffs"]
+    assert second["__interrupt__"][0].value["target_files"] == ["README.md", "x.py"]
+    assert approval_mock.await_args.kwargs["files_to_commit"] == {"x.py": "2\n", "README.md": "doc\n"}
 
     await graph.ainvoke(Command(resume={"decision": "approve"}), config=cfg)
     assert create_pr_mock.await_count == 1
@@ -306,6 +316,7 @@ async def test_create_pr_node_returns_existing_pr_url_idempotently(
         12345,
         "owner/repo",
         "main",
+        "sha123456",
         "consumed",
         "devpilot/run-12345678",
         "Title",
