@@ -154,6 +154,12 @@ def parse_unified_diff(diff_text: str) -> list[FilePatch]:
                     i += 1
                     continue
                 if not hl:
+                    if is_new_file:
+                        raise AppError(
+                            "PATCH_APPLY_FAILED",
+                            f"Unexpected blank line in new file hunk for '{new_path}'.",
+                            422,
+                        )
                     # Blank trailing line can occur when diff context lines drop their leading space
                     hunk_lines.append(" ")
                     seen_old += 1
@@ -261,6 +267,12 @@ def apply_file_patch(original_content: str, patch: FilePatch) -> str:
 
     for hunk in patch.hunks:
         if hunk.old_start < 1:
+            if hunk.old_count != 0:
+                raise AppError(
+                    "PATCH_APPLY_FAILED",
+                    f"Invalid hunk start line {hunk.old_start} with non-zero old_count in '{patch.file_path}'.",
+                    422,
+                )
             target_idx = 0
         else:
             target_idx = hunk.old_start - 1
@@ -299,8 +311,11 @@ def apply_file_patch(original_content: str, patch: FilePatch) -> str:
                 result_lines.append(content)
 
         cursor = idx
-        if not hunk.new_has_trailing_newline and cursor == len(orig_lines):
-            trailing_nl = False
+        if cursor == len(orig_lines):
+            if not hunk.new_has_trailing_newline:
+                trailing_nl = False
+            elif not hunk.old_has_trailing_newline and hunk.new_has_trailing_newline:
+                trailing_nl = True
 
     result_lines.extend(orig_lines[cursor:])
     merged = newline.join(result_lines)

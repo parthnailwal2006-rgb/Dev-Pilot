@@ -81,8 +81,8 @@ async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
             "execution_limitations": [msg],
         }
 
-    encrypted_token, full_name, default_branch, last_indexed_sha = repo_row
-    base_commit_sha = str(state.get("commit_sha") or last_indexed_sha or "").strip()
+    encrypted_token, full_name, default_branch, _last_indexed_sha = repo_row
+    base_commit_sha = str(state.get("commit_sha") or "").strip()
 
     try:
         token = decrypt_token(encrypted_token)
@@ -180,7 +180,7 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
         github_repo_id,
         full_name,
         default_branch,
-        last_indexed_sha,
+        _last_indexed_sha,
         approval_db_status,
         proposed_branch,
         proposed_pr_title,
@@ -206,7 +206,7 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
     if not patch_diff:
         return {"errors": [{"code": "EMPTY_PATCH", "message": "No patch diff to commit."}]}
 
-    base_commit_sha = str(state.get("commit_sha") or last_indexed_sha or "").strip()
+    base_commit_sha = str(state.get("commit_sha") or "").strip()
     try:
         token = decrypt_token(encrypted_token)
         files_to_commit = await build_files_to_commit_from_diff(

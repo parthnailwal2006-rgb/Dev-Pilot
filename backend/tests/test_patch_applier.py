@@ -266,3 +266,91 @@ async def test_create_pr_node_pushes_real_updated_files(monkeypatch: pytest.Monk
     )
     assert out == {"pr_url": "https://github.com/owner/repo/pull/99"}
     assert mcp_mock.await_args.kwargs["files_to_commit"] == {"app/x.py": "new\n"}
+
+
+def test_apply_adds_trailing_newline_when_patch_transitions_from_no_eof_nl() -> None:
+    """Invariant: patch removing '\\ No newline at end of file' must add the trailing newline."""
+    original = "line1"
+    diff = (
+        "--- a/f.py\n"
+        "+++ b/f.py\n"
+        "@@ -1,1 +1,1 @@\n"
+        "-line1\n"
+        "\\ No newline at end of file\n"
+        "+line1\n"
+    )
+    patch = patch_applier.parse_unified_diff(diff)[0]
+    assert patch.hunks[0].old_has_trailing_newline is False
+    assert patch.hunks[0].new_has_trailing_newline is True
+    assert patch_applier.apply_file_patch(original, patch) == "line1\n"
+
+
+def test_parse_rejects_blank_line_inside_new_file_hunk() -> None:
+    """Invariant: new-file hunks must not silently coerce blank lines into context lines."""
+    diff = "--- /dev/null\n+++ b/new.py\n@@ -0,1 +1,2 @@\n+line1\n\n"
+    with pytest.raises(AppError) as exc_info:
+        patch_applier.parse_unified_diff(diff)
+    assert exc_info.value.code == "PATCH_APPLY_FAILED"
+
+
+def test_apply_rejects_zero_old_start_with_nonzero_old_count() -> None:
+    """Invariant: unified diff hunk old_start=0 is only valid when old_count=0."""
+    diff = "--- a/f.py\n+++ b/f.py\n@@ -0,1 +1,1 @@\n-old\n+new\n"
+    patch = patch_applier.parse_unified_diff(diff)[0]
+    with pytest.raises(AppError) as exc_info:
+        patch_applier.apply_file_patch("old\n", patch)
+    assert exc_info.value.code == "PATCH_APPLY_FAILED"
+
+
+@pytest.mark.asyncio
+async def test_human_approval_does_not_fallback_to_mutable_last_indexed_sha(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invariant: empty state['commit_sha'] must NOT fall back to mutable repositories.last_indexed_sha."""
+
+    class _Cursor:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def execute(self, *args, **kwargs):
+            return None
+
+        async def fetchone(self):
+            return ("enc", "owner/repo", "main", "new_reindexed_sha")
+
+    class _Conn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def cursor(self):
+            return _Cursor()
+
+    class _Pool:
+        def connection(self):
+            return _Conn()
+
+    monkeypatch.setattr(main_graph, "get_pool", lambda: _Pool())
+    monkeypatch.setattr(main_graph, "decrypt_token", lambda _enc: "ghp_test")
+    monkeypatch.setattr(patch_applier, "get_branch_head_sha", AsyncMock(return_value="new_reindexed_sha"))
+    approval_mock = AsyncMock()
+    monkeypatch.setattr(main_graph, "create_or_replace_pending_approval", approval_mock)
+
+    out = await main_graph.human_approval_node(
+        {
+            "run_id": str(uuid4()),
+            "user_id": str(uuid4()),
+            "commit_sha": "",
+            "user_request": "Fix bug",
+            "proposed_patch_diff": "--- a/x.py\n+++ b/x.py\n@@ -1,1 +1,1 @@\n-a\n+b\n",
+        }
+    )
+    assert out["pr_approval_status"] == "not_requested"
+    assert out["errors"][0]["code"] == "MISSING_BASE_COMMIT"
+    assert approval_mock.await_count == 0
+
