@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.repos import router as repos_router
+from app.api.runner import router as runner_router
 from app.api.runs import router as runs_router
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
@@ -61,4 +62,5 @@ async def health_ready() -> JSONResponse:
 
 app.include_router(auth_router)
 app.include_router(repos_router)
+app.include_router(runner_router)
 app.include_router(runs_router)

@@ -231,6 +231,141 @@ def _is_daemon_unavailable_error(stderr: str) -> bool:
     )
 
 
+def inspect_container_state(container_name: str) -> tuple[Literal["running", "exited", "missing"], int | None]:
+    """Inspect an existing container's state without modifying or removing it.
+
+    Used during startup reconciliation (Scenario 1) to discover whether a
+    container launched before a runner crash is still running, already exited,
+    or no longer exists.
+    """
+    code, stdout, stderr = _run_control_command(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            "{{.State.Status}}|{{.State.ExitCode}}",
+            container_name,
+        ],
+        timeout_s=10,
+    )
+    if code != 0:
+        if "no such object" in stderr.lower() or "no such container" in stderr.lower():
+            return "missing", None
+        return "missing", None
+
+    parts = stdout.strip().split("|", 1)
+    status_str = parts[0].strip().lower()
+    exit_code: int | None = None
+    if len(parts) == 2 and parts[1].strip().lstrip("-").isdigit():
+        exit_code = int(parts[1].strip())
+
+    if status_str in {"running", "created", "restarting", "paused"}:
+        return "running", None
+    return "exited", exit_code
+
+
+def wait_and_collect_existing_container(
+    *,
+    job_id: str,
+    container_name: str,
+    timeout_s: int,
+    max_output_bytes: int = MAX_OUTPUT_BYTES,
+) -> ContainerResult:
+    """Attach to an existing container (running or exited), collect logs, and clean up.
+
+    Enables Scenario 1 recovery: when the runner restarts while Docker is
+    still executing (or has already finished) J1, we collect the real outcome
+    instead of running J1 a second time.
+    """
+    started_at = time.monotonic()
+
+    def _elapsed_ms() -> int:
+        return int((time.monotonic() - started_at) * 1000)
+
+    state, inspected_exit = inspect_container_state(container_name)
+    if state == "missing":
+        return ContainerResult(
+            job_id=job_id,
+            container_name=container_name,
+            status="failed",
+            exit_code=-1,
+            stdout="",
+            stderr="Container no longer exists during reconciliation.",
+            error_code="CONTAINER_MISSING",
+            duration_ms=_elapsed_ms(),
+        )
+
+    timed_out = False
+    exit_code = inspected_exit if inspected_exit is not None else -1
+    try:
+        if state == "running":
+            try:
+                wait_code, wait_stdout, wait_stderr, _, _ = _run_bounded(
+                    ["docker", "wait", container_name],
+                    timeout_s=float(timeout_s),
+                    max_output_bytes=4096,
+                )
+                if wait_code == 0 and wait_stdout.strip().lstrip("-").isdigit():
+                    exit_code = int(wait_stdout.strip())
+                else:
+                    return ContainerResult(
+                        job_id=job_id,
+                        container_name=container_name,
+                        status="failed",
+                        exit_code=wait_code,
+                        stdout="",
+                        stderr=wait_stderr.strip() or "Failed to read container exit status.",
+                        error_code="EXECUTION_ERROR",
+                        duration_ms=_elapsed_ms(),
+                    )
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _stop_and_kill_container(container_name)
+
+        stdout_text = ""
+        stderr_text = ""
+        stdout_truncated = False
+        stderr_truncated = False
+        try:
+            _, stdout_text, stderr_text, stdout_truncated, stderr_truncated = _run_bounded(
+                ["docker", "logs", container_name],
+                timeout_s=15.0,
+                max_output_bytes=max_output_bytes,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            stderr_text = f"Failed to collect container logs: {exc}"
+
+        if timed_out:
+            timeout_note = f"Recovered container timed out after {timeout_s}s; terminated."
+            return ContainerResult(
+                job_id=job_id,
+                container_name=container_name,
+                status="timeout",
+                exit_code=-1,
+                stdout=stdout_text,
+                stderr=f"{timeout_note}\n{stderr_text}".strip(),
+                stdout_truncated=stdout_truncated,
+                stderr_truncated=stderr_truncated,
+                error_code="TIMEOUT",
+                duration_ms=_elapsed_ms(),
+            )
+
+        return ContainerResult(
+            job_id=job_id,
+            container_name=container_name,
+            status="completed",
+            exit_code=exit_code,
+            stdout=stdout_text,
+            stderr=stderr_text,
+            stdout_truncated=stdout_truncated,
+            stderr_truncated=stderr_truncated,
+            error_code=None,
+            duration_ms=_elapsed_ms(),
+        )
+    finally:
+        _remove_container(container_name)
+
+
 def execute_container_lifecycle(
     *,
     job_id: str,
