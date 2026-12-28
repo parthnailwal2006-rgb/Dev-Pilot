@@ -25,10 +25,19 @@ import re
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
-from runner.container_manager import MAX_OUTPUT_BYTES, execute_container_lifecycle
+from runner.branch_counter import BRANCH_CAP, classify_python_file
+from runner.container_manager import (
+    MAX_OUTPUT_BYTES,
+    ContainerResult,
+    execute_container_lifecycle,
+)
 from runner.sandbox import SandboxWorkspace
+
+_SKIP_DIRS: Final[frozenset[str]] = frozenset(
+    {".git", "__pycache__", ".venv", "venv", "node_modules", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
+)
 
 MIN_TIMEOUT_S: Final[int] = 1
 MAX_TIMEOUT_S: Final[int] = 600
@@ -170,6 +179,52 @@ def build_create_args(spec: JobSpec, workspace_root: Path) -> list[str]:
     ]
 
 
+def _collect_concolic_admission(
+    workspace_root: Path,
+    cap: int = BRANCH_CAP,
+) -> dict[str, Any]:
+    """Classify Python files under ``workspace_root`` for CrossHair admission gating."""
+    resolved_root = workspace_root.resolve()
+    eligible: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    eligible_targets: list[str] = []
+
+    for py_file in sorted(workspace_root.rglob("*.py")):
+        if py_file.is_symlink():
+            continue
+        try:
+            resolved_file = py_file.resolve()
+            if not resolved_file.is_relative_to(resolved_root):
+                continue
+            rel_parts = resolved_file.relative_to(resolved_root).parts
+        except (OSError, ValueError):
+            continue
+        if any(part in _SKIP_DIRS for part in rel_parts):
+            continue
+
+        rel_posix = "/".join(rel_parts)
+        classified = classify_python_file(resolved_file, cap=cap)
+        file_eligible = classified["eligible"]
+        file_skipped = classified["skipped"]
+
+        for entry in file_eligible:
+            eligible.append({**entry, "name": f"{rel_posix}:{entry['name']}"})
+        for entry in file_skipped:
+            label = str(entry.get("name") or py_file.name)
+            qualified = rel_posix if label == py_file.name else f"{rel_posix}:{label}"
+            skipped.append({**entry, "name": qualified})
+
+        if file_eligible:
+            eligible_targets.append(f"/workspace/{rel_posix}")
+
+    return {
+        "branch_cap": cap,
+        "eligible": eligible,
+        "skipped": skipped,
+        "eligible_targets": eligible_targets,
+    }
+
+
 def run_docker_job(
     job_type: str,
     workspace: SandboxWorkspace,
@@ -191,17 +246,50 @@ def run_docker_job(
     resolved_job_id = job_id or uuid.uuid4().hex[:16]
     spec = JOB_CONFIG[job_type]
     image = _load_trusted_image(spec)
+    command = list(spec.command)
+    concolic_summary: dict[str, Any] | None = None
+
+    if job_type == "python_concolic":
+        admission = _collect_concolic_admission(validated_root, cap=BRANCH_CAP)
+        skipped_entries: list[dict[str, Any]] = admission["skipped"]
+        eligible_entries: list[dict[str, Any]] = admission["eligible"]
+        eligible_targets: list[str] = admission["eligible_targets"]
+        concolic_summary = {
+            "targets_explored": len(eligible_entries),
+            "counterexamples_found": 0,
+            "skipped_branch_cap": skipped_entries,
+        }
+        if skipped_entries and not eligible_entries:
+            skipped_payload = ContainerResult(
+                job_id=resolved_job_id,
+                container_name="",
+                status="completed",
+                exit_code=0,
+                stdout="CrossHair skipped: no eligible functions within AST branch cap.",
+                stderr="",
+            ).to_dict()
+            skipped_payload["job_type"] = job_type
+            skipped_payload["image"] = image
+            skipped_payload["concolic_summary"] = concolic_summary
+            skipped_payload["skipped_branch_cap"] = skipped_entries
+            return skipped_payload
+        if skipped_entries and eligible_targets:
+            # Replace the broad "/workspace" target with only files containing eligible functions.
+            command = [*spec.command[:-1], *eligible_targets]
 
     create_args = build_create_args(spec, validated_root)
     result = execute_container_lifecycle(
         job_id=resolved_job_id,
         create_args=create_args,
         image=image,
-        command=list(spec.command),
+        command=command,
         timeout_s=validated_timeout,
         max_output_bytes=max_output_bytes,
     )
     payload = result.to_dict()
     payload["job_type"] = job_type
     payload["image"] = image
+    if concolic_summary is not None:
+        payload["concolic_summary"] = concolic_summary
+        payload["skipped_branch_cap"] = concolic_summary["skipped_branch_cap"]
     return payload

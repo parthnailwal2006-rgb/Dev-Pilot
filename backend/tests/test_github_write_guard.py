@@ -147,7 +147,55 @@ async def test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(
 
 
 @pytest.mark.asyncio
-async def test_create_branch_commit_and_pr_blocks_protected_and_empty() -> None:
+@pytest.mark.parametrize(
+    ("base_branch", "new_branch"),
+    [
+        ("main", "main"),
+        ("master", "master"),
+        ("main", "master"),
+        ("master", "main"),
+        ("main", "refs/heads/main"),
+        ("master", "refs/heads/master"),
+        ("develop", "develop"),
+    ],
+)
+async def test_create_branch_commit_and_pr_blocks_protected_branches(
+    base_branch: str,
+    new_branch: str,
+) -> None:
+    with pytest.raises(AppError) as exc:
+        await github_write.create_branch_commit_and_pr(
+            run_id=str(uuid4()),
+            user_id=str(uuid4()),
+            token="ghp_test",
+            full_name="owner/repo",
+            base_branch=base_branch,
+            new_branch=new_branch,
+            pr_title="Title",
+            pr_body="Body",
+            files_to_commit={"a.py": "x = 1"},
+        )
+    assert exc.value.code == "PROTECTED_BRANCH"
+
+
+@pytest.mark.asyncio
+async def test_create_branch_commit_and_pr_checks_approval_before_mcp_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ensure unapproved runs are rejected before opening any GitHub MCP write session."""
+    mcp_opened = False
+
+    def _fail_if_called(*args: object, **kwargs: object) -> None:
+        nonlocal mcp_opened
+        mcp_opened = True
+        raise AssertionError("GitHub MCP session must not open for an unapproved run")
+
+    deny_claim = AsyncMock(
+        side_effect=AppError("APPROVAL_REQUIRED", "Run is not approved.", 403)
+    )
+    monkeypatch.setattr(github_write, "claim_approved_run_for_write", deny_claim)
+    monkeypatch.setattr(github_write, "streamablehttp_client", _fail_if_called)
+
     with pytest.raises(AppError) as exc:
         await github_write.create_branch_commit_and_pr(
             run_id=str(uuid4()),
@@ -155,13 +203,18 @@ async def test_create_branch_commit_and_pr_blocks_protected_and_empty() -> None:
             token="ghp_test",
             full_name="owner/repo",
             base_branch="main",
-            new_branch="main",
-            pr_title="Title",
+            new_branch="devpilot/fix-1",
+            pr_title="Fix bug",
             pr_body="Body",
             files_to_commit={"a.py": "x = 1"},
         )
-    assert exc.value.code == "PROTECTED_BRANCH"
+    assert exc.value.code == "APPROVAL_REQUIRED"
+    assert mcp_opened is False
+    deny_claim.assert_awaited_once()
 
+
+@pytest.mark.asyncio
+async def test_create_branch_commit_and_pr_blocks_empty_commit() -> None:
     with pytest.raises(AppError) as exc:
         await github_write.create_branch_commit_and_pr(
             run_id=str(uuid4()),

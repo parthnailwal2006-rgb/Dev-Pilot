@@ -1,0 +1,162 @@
+[
+  {
+    "id": "auth-oauth-csrf",
+    "category": "authentication",
+    "query": "Find potential bugs and CSRF vulnerabilities in GitHub OAuth login and callback handling",
+    "expected_files": ["backend/app/api/auth.py", "backend/app/core/authz.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/api/auth.py"]
+  },
+  {
+    "id": "auth-token-encryption",
+    "category": "security",
+    "query": "How are GitHub access tokens encrypted, compared, and masked in logs?",
+    "expected_files": ["backend/app/core/config.py", "backend/app/core/logging_config.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/core/logging_config.py"]
+  },
+  {
+    "id": "db-pool-lifecycle",
+    "category": "database",
+    "query": "Explain how the Neon PostgreSQL async connection pool initializes, retries, and closes safely",
+    "expected_files": ["backend/app/db/pool.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/db/pool.py"]
+  },
+  {
+    "id": "db-langgraph-memory",
+    "category": "database",
+    "query": "Where are LangGraph short-term checkpoints and long-term memory stores configured?",
+    "expected_files": ["backend/app/db/langgraph_memory.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/db/langgraph_memory.py"]
+  },
+  {
+    "id": "rag-ast-chunking",
+    "category": "rag",
+    "query": "How does repository source code get filtered and split into AST chunks?",
+    "expected_files": ["backend/app/rag/chunker.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/rag/chunker.py"]
+  },
+  {
+    "id": "rag-hybrid-retrieval",
+    "category": "rag",
+    "query": "Locate the hybrid search implementation combining symbol, lexical, and pgvector RRF ranking",
+    "expected_files": ["backend/app/rag/retriever.py", "backend/app/rag/indexer.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/rag/retriever.py"]
+  },
+  {
+    "id": "gateway-retry-policy",
+    "category": "gateway",
+    "query": "Find where LLM 401 non-retryable errors and 429 rate-limit fallbacks are classified",
+    "expected_files": ["backend/app/gateway/gateway.py", "backend/app/gateway/rate_limiter.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/gateway/gateway.py"]
+  },
+  {
+    "id": "gateway-model-registry",
+    "category": "gateway",
+    "query": "Where are free-tier Groq, NVIDIA, and OpenRouter model specs and priorities defined?",
+    "expected_files": ["backend/app/gateway/registry.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/gateway/registry.py"]
+  },
+  {
+    "id": "github-write-guard",
+    "category": "security",
+    "query": "Verify how protected branches and human approval digests prevent unauthorized GitHub commits",
+    "expected_files": ["backend/app/mcp/github_write.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/mcp/github_write.py"]
+  },
+  {
+    "id": "github-read-pagination",
+    "category": "api",
+    "query": "Locate GitHub repository listing pagination and bounded concurrent file fetching",
+    "expected_files": ["backend/app/mcp/github_read.py", "backend/app/api/repos.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/mcp/github_read.py"]
+  },
+  {
+    "id": "api-runs-lifecycle",
+    "category": "api",
+    "query": "How does creating, resuming, cancelling, and reconciling orphaned DevPilot runs work?",
+    "expected_files": ["backend/app/api/runs.py", "backend/app/main.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/api/runs.py"]
+  },
+  {
+    "id": "api-security-middleware",
+    "category": "security",
+    "query": "Find HTTP security headers, CSRF Origin checks, and API rate limiting middleware",
+    "expected_files": ["backend/app/main.py", "backend/app/core/rate_limit.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/main.py"]
+  },
+  {
+    "id": "agent-manager-planning",
+    "category": "cross_file",
+    "query": "Trace how the Manager agent trims history, reads untrusted repo memory, and aggregates findings",
+    "expected_files": ["backend/app/agents/manager.py", "backend/app/tools/internal.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/app/agents/manager.py"]
+  },
+  {
+    "id": "runner-sandbox-traversal",
+    "category": "security",
+    "query": "Find path traversal, symlink escape, and Windows reserved filename protections in the sandbox",
+    "expected_files": ["local-runner/runner/sandbox.py"],
+    "expect_docs": false,
+    "expected_citations": ["local-runner/runner/sandbox.py"]
+  },
+  {
+    "id": "runner-docker-allowlist",
+    "category": "security",
+    "query": "Where are allowlisted Docker job commands, network-none flags, and pinned image digests enforced?",
+    "expected_files": ["local-runner/runner/executor.py", "local-runner/runner/container_manager.py"],
+    "expect_docs": false,
+    "expected_citations": ["local-runner/runner/executor.py"]
+  },
+  {
+    "id": "runner-branch-cap",
+    "category": "testing",
+    "query": "How does the AST branch counter gate CrossHair concolic execution at 10 branches?",
+    "expected_files": ["local-runner/runner/branch_counter.py", "local-runner/runner/executor.py"],
+    "expect_docs": false,
+    "expected_citations": ["local-runner/runner/branch_counter.py"]
+  },
+  {
+    "id": "frontend-review-report",
+    "category": "frontend",
+    "query": "Locate the frontend component that renders verified failures, static findings, and review approvals",
+    "expected_files": ["frontend/src/pages/ReviewReportPage.jsx"],
+    "expect_docs": false,
+    "expected_citations": ["frontend/src/pages/ReviewReportPage.jsx"]
+  },
+  {
+    "id": "docs-readme-setup",
+    "category": "documentation",
+    "query": "Update the README setup instructions and verify documented environment variables",
+    "expected_files": ["readme.md"],
+    "expect_docs": true,
+    "expected_citations": ["readme.md"]
+  },
+  {
+    "id": "docs-architecture-sync",
+    "category": "documentation",
+    "query": "Update architecture documentation to match the current three-tier testing and evaluation pipeline",
+    "expected_files": ["architecture.md", "decisions.md"],
+    "expect_docs": true,
+    "expected_citations": ["architecture.md"]
+  },
+  {
+    "id": "testing-missing-coverage",
+    "category": "testing",
+    "query": "Find missing edge-case test coverage for GitHub write guards and LLM gateway 429 cooldowns",
+    "expected_files": ["backend/tests/test_github_write_guard.py", "backend/tests/test_gateway.py"],
+    "expect_docs": false,
+    "expected_citations": ["backend/tests/test_github_write_guard.py"]
+  }
+]

@@ -115,3 +115,54 @@ def test_nul_byte_source_is_skipped_gracefully() -> None:
     assert len(result["skipped"]) == 1
     assert result["skipped"][0]["name"] == "nul.py"
     assert result["skipped"][0]["reason"] in {"syntax_error", "invalid_source"}
+
+
+@pytest.mark.parametrize(
+    ("branch_count", "expected_eligible"),
+    [
+        (0, True),
+        (1, True),
+        (9, True),
+        (10, True),
+        (11, False),
+        (15, False),
+    ],
+)
+def test_branch_cap_boundary_values(branch_count: int, expected_eligible: bool) -> None:
+    ifs = "\n".join(f"    if x == {i}: return {i}" for i in range(branch_count))
+    src = f"def fn(x):\n{ifs}\n    return -1\n" if ifs else "def fn(x):\n    return -1\n"
+    result = classify_python_source(src, cap=BRANCH_CAP)
+    if expected_eligible:
+        assert [f["name"] for f in result["eligible"]] == ["fn"]
+        assert result["eligible"][0]["branches"] == branch_count
+        assert result["skipped"] == []
+    else:
+        assert result["eligible"] == []
+        assert [f["name"] for f in result["skipped"]] == ["fn"]
+        assert result["skipped"][0]["branches"] == branch_count
+        assert "exceeds_branch_cap" in result["skipped"][0]["reason"]
+
+
+def test_branch_cap_property_based_hypothesis() -> None:
+    hypothesis = pytest.importorskip("hypothesis")
+    st = hypothesis.strategies
+
+    @hypothesis.given(
+        n_branches=st.integers(min_value=0, max_value=25),
+        cap=st.integers(min_value=0, max_value=20),
+    )
+    def check_invariant(n_branches: int, cap: int) -> None:
+        ifs = "\n".join(f"    if x == {i}: return {i}" for i in range(n_branches))
+        src = f"def prop_fn(x):\n{ifs}\n    return -1\n" if ifs else "def prop_fn(x):\n    return -1\n"
+        result = classify_python_source(src, cap=cap)
+        if n_branches <= cap:
+            assert [f["name"] for f in result["eligible"]] == ["prop_fn"]
+            assert result["eligible"][0]["branches"] == n_branches
+            assert result["skipped"] == []
+        else:
+            assert result["eligible"] == []
+            assert [f["name"] for f in result["skipped"]] == ["prop_fn"]
+            assert result["skipped"][0]["branches"] == n_branches
+
+    check_invariant()
+

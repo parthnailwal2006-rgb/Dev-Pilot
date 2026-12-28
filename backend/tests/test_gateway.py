@@ -253,7 +253,66 @@ async def test_gateway_429_falls_back_to_nvidia_without_sleeping():
     assert result is nvidia_resp
     assert meta == {"provider": "nvidia", "model": "meta/llama-3.1-70b-instruct", "retry_count": 0}
     sleep_mock.assert_not_awaited()
+    assert groq_client.ainvoke.await_count == 1
+    assert nvidia_client.ainvoke.await_count == 1
+    # Verify per-model cooldown was applied to the rate-limited Groq model, not NVIDIA
+    assert await limiter.can_attempt(groq_spec) is False
     limiter.record_usage.assert_awaited_once_with(nvidia_spec, tokens=42)
+
+
+@pytest.mark.asyncio
+async def test_gateway_all_providers_429_exhausts_retry_budget_and_cools_down():
+    from app.core.errors import AppError
+    from app.gateway import gateway
+
+    groq_spec = ModelSpec(
+        provider="groq",
+        model_id="llama-3.3-70b-versatile",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="groq_default",
+        account_rpm_limit=30,
+        model_rpm_limit=30,
+        priority=10,
+    )
+    nvidia_spec = ModelSpec(
+        provider="nvidia",
+        model_id="meta/llama-3.1-70b-instruct",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="nvidia_default",
+        account_rpm_limit=40,
+        model_rpm_limit=13,
+        priority=21,
+    )
+
+    class RateLimitErr(Exception):
+        status_code = 429
+
+    c1 = MagicMock()
+    c1.ainvoke = AsyncMock(side_effect=RateLimitErr("429 groq"))
+    c2 = MagicMock()
+    c2.ainvoke = AsyncMock(side_effect=RateLimitErr("429 nvidia"))
+
+    limiter = HierarchicalRateLimiter()
+    limiter.is_daily_exhausted = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    limiter.record_usage = AsyncMock()  # type: ignore[method-assign]
+
+    with (
+        patch("app.gateway.gateway.select_candidates", return_value=[groq_spec, nvidia_spec]),
+        patch("app.gateway.gateway.rate_limiter", limiter),
+        patch("app.gateway.gateway._build_client", side_effect=[c1, c2]),
+        patch("app.gateway.gateway.settings.llm_max_retry_seconds", 0.05),
+        patch("app.gateway.gateway.asyncio.sleep", AsyncMock()),
+        pytest.raises(AppError) as exc_info,
+    ):
+        await gateway.invoke_chat(["hello"], role_tier="reasoning")
+
+    assert exc_info.value.code == "LLM_EXHAUSTED"
+    assert c1.ainvoke.await_count == 1
+    assert c2.ainvoke.await_count == 1
+    assert await limiter.can_attempt(groq_spec) is False
+    assert await limiter.can_attempt(nvidia_spec) is False
 
 
 @pytest.mark.asyncio

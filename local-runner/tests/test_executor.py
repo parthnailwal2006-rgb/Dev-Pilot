@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
 from runner.container_manager import (
     _read_stream_bounded,
     execute_container_lifecycle,
@@ -247,3 +248,96 @@ def test_load_trusted_image_requires_pinned_file_in_production(
         pytest.raises(ValueError, match="required in production"),
     ):
         _load_trusted_image(spec)
+
+
+def _make_complex_python_source(fn_name: str = "too_many_branches") -> str:
+    ifs = "\n".join(f"    if x == {i}:\n        return {i}" for i in range(12))
+    return f"def {fn_name}(x: int) -> int:\n{ifs}\n    return -1\n"
+
+
+def test_python_concolic_skips_docker_when_all_functions_exceed_branch_cap(
+    tmp_path: Path,
+) -> None:
+    with SandboxWorkspace(base_dir=tmp_path) as ws:
+        ws.prepare_files({"complex.py": _make_complex_python_source()})
+        with patch("runner.executor.execute_container_lifecycle") as mock_exec:
+            result = run_docker_job("python_concolic", ws)
+
+    mock_exec.assert_not_called()
+    assert result["status"] == "completed"
+    assert result["exit_code"] == 0
+    assert result["passed"] is True
+    summary = result["concolic_summary"]
+    assert isinstance(summary, dict)
+    assert summary["targets_explored"] == 0
+    skipped = summary["skipped_branch_cap"]
+    assert len(skipped) == 1
+    assert skipped[0]["name"] == "complex.py:too_many_branches"
+    assert skipped[0]["branches"] == 12
+    assert "exceeds_branch_cap" in skipped[0]["reason"]
+    assert result["skipped_branch_cap"] == skipped
+
+
+def test_python_concolic_filters_targets_and_reports_skipped_functions(
+    tmp_path: Path,
+) -> None:
+    from runner.container_manager import ContainerResult
+
+    fake_result = ContainerResult(
+        job_id="job-concolic",
+        container_name="devpilot-job-concolic",
+        status="completed",
+        exit_code=0,
+        stdout="ok",
+        stderr="",
+        duration_ms=10,
+    )
+    with SandboxWorkspace(base_dir=tmp_path) as ws:
+        ws.prepare_files(
+            {
+                "simple.py": "def add(a: int, b: int) -> int:\n    return a + b\n",
+                "complex.py": _make_complex_python_source("heavy_router"),
+            }
+        )
+        with patch(
+            "runner.executor.execute_container_lifecycle",
+            return_value=fake_result,
+        ) as mock_exec:
+            result = run_docker_job("python_concolic", ws)
+
+    mock_exec.assert_called_once()
+    called_cmd = mock_exec.call_args.kwargs["command"]
+    assert "/workspace/simple.py" in called_cmd
+    assert "/workspace/complex.py" not in called_cmd
+    assert "/workspace" not in called_cmd
+    summary = result["concolic_summary"]
+    assert isinstance(summary, dict)
+    assert summary["targets_explored"] == 1
+    assert summary["skipped_branch_cap"][0]["name"] == "complex.py:heavy_router"
+
+
+def test_python_static_and_test_ignore_branch_cap(tmp_path: Path) -> None:
+    from runner.container_manager import ContainerResult
+
+    fake_result = ContainerResult(
+        job_id="job-other",
+        container_name="devpilot-job-other",
+        status="completed",
+        exit_code=0,
+        stdout="",
+        stderr="",
+        duration_ms=5,
+    )
+    with SandboxWorkspace(base_dir=tmp_path) as ws:
+        ws.prepare_files({"complex.py": _make_complex_python_source()})
+        with patch(
+            "runner.executor.execute_container_lifecycle",
+            return_value=fake_result,
+        ) as mock_exec:
+            static_res = run_docker_job("python_static", ws)
+            test_res = run_docker_job("python_test", ws)
+
+    assert mock_exec.call_count == 2
+    assert "concolic_summary" not in static_res
+    assert "concolic_summary" not in test_res
+
