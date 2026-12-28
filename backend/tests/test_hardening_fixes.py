@@ -8,6 +8,9 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
 from app.api import runner as runner_api
 from app.api import runs as runs_api
 from app.core.config import settings
@@ -18,8 +21,6 @@ from app.gateway.rate_limiter import HierarchicalRateLimiter
 from app.gateway.registry import ModelSpec
 from app.main import app
 from app.ws.hub import ConnectionHub
-from fastapi.testclient import TestClient
-from pydantic import ValidationError
 
 
 def _fake_pool_returning(rowcount: int = 0):
