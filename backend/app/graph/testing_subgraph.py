@@ -109,8 +109,19 @@ def _interpret_completed_job(
     summary = str(result_data.get("summary") or "").strip()
     stdout_tail = str(result_data.get("stdout") or "").strip()[-400:]
     stderr_tail = str(result_data.get("stderr") or "").strip()[-400:]
-    parts = [p for p in (summary, stdout_tail, stderr_tail) if p]
-    evidence = "\n".join(parts)[-500:] if parts else ""
+    max_evidence_chars = 500
+    if summary:
+        head = summary[:max_evidence_chars]
+        remaining_budget = max_evidence_chars - len(head) - 1
+        tail_parts = [p for p in (stdout_tail, stderr_tail) if p]
+        if tail_parts and remaining_budget > 0:
+            combined_tail = "\n".join(tail_parts)
+            evidence = f"{head}\n{combined_tail[-remaining_budget:]}"
+        else:
+            evidence = head
+    else:
+        tail_parts = [p for p in (stdout_tail, stderr_tail) if p]
+        evidence = "\n".join(tail_parts)[-max_evidence_chars:] if tail_parts else ""
     finding: dict[str, Any] = {
         "id": f"{job_id}:{tool_name}",
         "category": category,

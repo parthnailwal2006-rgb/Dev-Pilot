@@ -163,6 +163,7 @@ class RunnerStateStore:
                 """
                 UPDATE local_jobs
                 SET state = 'uploaded',
+                    result_json = NULL,
                     updated_at = ?
                 WHERE job_id = ?;
                 """,
@@ -176,11 +177,26 @@ class RunnerStateStore:
                 """
                 UPDATE local_jobs
                 SET state = 'dropped',
+                    result_json = NULL,
                     updated_at = ?
                 WHERE job_id = ?;
                 """,
                 (now, job_id),
             )
+
+    def prune_old_records(self, max_age_days: int = 7) -> int:
+        """Delete terminal ('uploaded' or 'dropped') rows older than ``max_age_days``."""
+        cutoff = time.time() - (max(1, max_age_days) * 86_400)
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                """
+                DELETE FROM local_jobs
+                WHERE state IN ('uploaded', 'dropped')
+                  AND updated_at < ?;
+                """,
+                (cutoff,),
+            )
+            return cur.rowcount or 0
 
     def list_unfinished(self) -> list[LocalJobRecord]:
         """Return all jobs currently running or waiting for result upload."""

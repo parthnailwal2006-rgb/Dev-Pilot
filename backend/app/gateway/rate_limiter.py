@@ -53,6 +53,26 @@ class HierarchicalRateLimiter:
             mod_q.append(now)
             return True
 
+    async def seconds_until_available(self, spec: ModelSpec) -> float:
+        """Return seconds until ``spec`` leaves cooldown and has an RPM slot available."""
+        now = time.monotonic()
+        mkey = self._model_key(spec)
+        async with self._lock:
+            cooldown_wait = max(0.0, self._cooldown_until.get(mkey, 0.0) - now)
+            acc_q = self._account_hits.get(spec.account_group)
+            mod_q = self._model_hits.get(mkey)
+            acc_wait = 0.0
+            if acc_q is not None:
+                self._prune(acc_q, now)
+                if len(acc_q) >= spec.account_rpm_limit and acc_q:
+                    acc_wait = max(0.0, 60.0 - (now - acc_q[0]))
+            mod_wait = 0.0
+            if mod_q is not None:
+                self._prune(mod_q, now)
+                if len(mod_q) >= spec.model_rpm_limit and mod_q:
+                    mod_wait = max(0.0, 60.0 - (now - mod_q[0]))
+            return max(cooldown_wait, acc_wait, mod_wait)
+
     async def is_daily_exhausted(self, spec: ModelSpec) -> bool:
         """Return True if the model (or shared OpenRouter account pool) is daily-exhausted in Neon."""
         model_ids = [spec.model_id]

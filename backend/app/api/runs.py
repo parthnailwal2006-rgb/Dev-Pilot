@@ -450,10 +450,25 @@ async def cancel_run(run_id: uuid.UUID, session: Annotated[dict, Depends(get_cur
                 raise AppError("RUN_NOT_FOUND", "Run not found.", 404)
             raise AppError("RUN_ALREADY_TERMINAL", f"Run is already '{existing[0]}' and cannot be cancelled.", 409)
         await cur.execute(
-            "UPDATE execution_jobs SET status = 'cancelled', updated_at = NOW() WHERE run_id = %s AND status IN ('pending','leased','running');",
+            """
+            UPDATE execution_jobs
+            SET status = 'cancelled', updated_at = NOW()
+            WHERE run_id = %s AND status IN ('pending','leased','running')
+            RETURNING id;
+            """,
             (run_id_str,),
         )
+        cancelled_rows = await cur.fetchall()
+        cancelled_job_ids = [str(r[0]) for r in cancelled_rows if r and r[0] is not None]
     signal_run_jobs_updated(run_id_str)
+    if cancelled_job_ids:
+        await hub.notify_runner(
+            {
+                "type": "job.cancel",
+                "run_id": run_id_str,
+                "job_ids": cancelled_job_ids,
+            }
+        )
     await hub.broadcast_ui({"type": "run.completed", "run_id": run_id_str, "status": "cancelled"})
     return {"run_id": run_id_str, "status": "cancelled"}
 

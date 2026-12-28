@@ -42,7 +42,7 @@ from runner.container_manager import (
 )
 from runner.executor import DEFAULT_TIMEOUT_S, run_docker_job
 from runner.result_mapper import build_result_submission
-from runner.sandbox import SandboxWorkspace
+from runner.sandbox import SandboxWorkspace, sweep_orphaned_sandboxes
 from runner.state_store import LocalJobRecord, RunnerStateStore
 
 logger = logging.getLogger("devpilot.runner")
@@ -379,7 +379,7 @@ async def _execute_claimed_job(
                 return
 
             with SandboxWorkspace() as ws:
-                ws.prepare_files(workspace_files)
+                await asyncio.to_thread(ws.prepare_files, workspace_files)
                 raw_result = await asyncio.to_thread(
                     run_docker_job,
                     job_type,
@@ -477,6 +477,12 @@ async def run_forever() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = RunnerSettings()  # type: ignore[call-arg]
     store = RunnerStateStore(Path(cfg.state_db_path))
+    pruned = store.prune_old_records()
+    if pruned:
+        logger.info("Pruned %d old terminal record(s) from local runner state DB.", pruned)
+    swept = await asyncio.to_thread(sweep_orphaned_sandboxes)
+    if swept:
+        logger.info("Removed %d orphaned sandbox director(y/ies) on startup.", swept)
     attempt = 0
     headers = {"Authorization": f"Bearer {cfg.runner_auth_token}", "X-Runner-Id": cfg.runner_id}
     active_ids: set[str] = set()
@@ -533,6 +539,25 @@ async def run_forever() -> None:
                                     candidates,
                                     running_tasks,
                                 )
+                            elif mtype == "job.cancel":
+                                raw_job_ids = msg.get("job_ids")
+                                if isinstance(raw_job_ids, list):
+                                    for raw_jid in raw_job_ids:
+                                        jid = str(raw_jid).strip()
+                                        if not _SAFE_JOB_ID_RE.match(jid):
+                                            continue
+                                        rec = store.get_job(jid)
+                                        c_name = rec.container_name if rec is not None and rec.container_name else None
+                                        if c_name is None:
+                                            try:
+                                                c_name = _safe_container_name(jid)
+                                            except ValueError:
+                                                c_name = None
+                                        store.mark_dropped(jid)
+                                        if c_name is not None:
+                                            await asyncio.to_thread(_stop_and_kill_container, c_name)
+                                            await asyncio.to_thread(_remove_container, c_name)
+                                        logger.info("Cancelled running job %s on backend request.", jid)
                             elif mtype == "job.available":
                                 task = asyncio.create_task(_claim_serialized())
                                 running_tasks.add(task)

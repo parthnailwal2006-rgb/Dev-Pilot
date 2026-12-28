@@ -123,7 +123,7 @@ def test_state_store_equal_fencing_token_does_not_overwrite_uploaded(tmp_path: P
         rec = store.get_job("j-up")
         assert rec is not None
         assert rec.state == "uploaded"
-        assert rec.result_payload == {"status": "completed"}
+        assert rec.result_payload is None
     finally:
         store.close()
 

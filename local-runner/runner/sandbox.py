@@ -45,6 +45,28 @@ def get_sandbox_base_dir() -> Path:
     return base.resolve()
 
 
+def sweep_orphaned_sandboxes(
+    *,
+    active_names: set[str] | None = None,
+    base_dir: Path | None = None,
+    prefix: str = "devpilot-job-",
+) -> int:
+    """Remove leftover sandbox directories from prior crashes not in ``active_names``."""
+    target_base = (base_dir.resolve() if base_dir is not None else get_sandbox_base_dir())
+    if not target_base.is_dir():
+        return 0
+    keep = active_names or set()
+    removed = 0
+    for entry in target_base.iterdir():
+        if not entry.name.startswith(prefix) or entry.name in keep:
+            continue
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+        removed += 1
+    return removed
+
+
 class SandboxWorkspace:
     """Isolated per-job temporary directory with context-managed cleanup."""
 

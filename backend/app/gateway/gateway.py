@@ -242,7 +242,20 @@ async def invoke_chat(
             if remaining <= 0:
                 logger.warning("LLM retry budget (%.1fs) exhausted; failing fast", settings.llm_max_retry_seconds)
                 break
-            wait_s = min(RETRY_DELAYS[retry_idx] + _jitter(), remaining)
+            earliest_wait: float | None = None
+            for spec in candidates:
+                if (spec.provider, spec.model_id) in excluded:
+                    continue
+                if await rate_limiter.is_daily_exhausted(spec):
+                    continue
+                candidate_wait = await rate_limiter.seconds_until_available(spec)
+                if earliest_wait is None or candidate_wait < earliest_wait:
+                    earliest_wait = candidate_wait
+            if earliest_wait is not None:
+                base_wait = min(RETRY_DELAYS[retry_idx], max(1.0, earliest_wait))
+                wait_s = min(base_wait + _jitter(0.1, 0.5), remaining)
+            else:
+                wait_s = min(RETRY_DELAYS[retry_idx] + _jitter(), remaining)
             logger.info(
                 "All candidates cooling (tried_any=%s); sleeping %.1fs before retry %s",
                 tried_any,
