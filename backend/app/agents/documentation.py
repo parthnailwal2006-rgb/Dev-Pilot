@@ -13,7 +13,10 @@ MAX_DOC_PATCH_CHARS = 3000
 
 
 async def documentation_node(state: dict[str, Any]) -> dict[str, Any]:
-    raw_context = str(state.get("retrieved_context_summary") or "")
+    raw_chunks = state.get("retrieved_chunks")
+    raw_context: str | list[str] = (
+        raw_chunks if isinstance(raw_chunks, list) and raw_chunks else str(state.get("retrieved_context_summary") or "")
+    )
     packed_context, limitations, too_large = pack_context_chunks(
         raw_context,
         max_chars=MAX_DOC_CONTEXT_CHARS,
@@ -79,6 +82,23 @@ async def documentation_node(state: dict[str, Any]) -> dict[str, Any]:
             "doc_patch_status": "generation_failed",
             "execution_limitations": limitations,
         }
+    full_code_diff = str(state.get("proposed_patch_diff") or "").strip()
+    if full_code_diff:
+        try:
+            code_paths = {p.file_path for p in parse_unified_diff(full_code_diff)}
+        except AppError:
+            code_paths = set()
+        overlapping = sorted({p.file_path for p in parsed_doc_patches} & code_paths)
+        if overlapping:
+            limitations.append(
+                "Documentation agent patch overlapped proposed code patch paths "
+                f"({', '.join(overlapping)}); doc patch discarded to avoid duplicate patch conflict."
+            )
+            return {
+                "doc_patch_diff": "",
+                "doc_patch_status": "no_changes",
+                "execution_limitations": limitations,
+            }
     out = {"doc_patch_diff": diff, "doc_patch_status": "patch_generated"}
     if limitations:
         out["execution_limitations"] = limitations

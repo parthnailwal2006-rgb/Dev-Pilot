@@ -150,28 +150,38 @@ def _classify_finding(raw: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     return finding, warning
 
 
-def _finding_dedup_key(finding: dict[str, Any]) -> tuple[str, str, str, int | None, str, str]:
+def _finding_dedup_key(finding: dict[str, Any]) -> tuple[str, str, str, int | None, str, str, str]:
     """Stable deduplication key preserving distinct failures that share only a title."""
     line_raw = finding.get("line_start")
     line_val = int(line_raw) if isinstance(line_raw, int) else None
+    category = str(finding.get("category") or "").strip().lower()
+    extra = ""
+    if category == "verified_failure":
+        extra = f"{finding.get('iteration') or ''}:{str(finding.get('evidence') or '').strip()}"
     return (
         str(finding.get("source_tool") or "").strip().lower(),
-        str(finding.get("category") or "").strip().lower(),
+        category,
         str(finding.get("file_path") or "").strip(),
         line_val,
         str(finding.get("rule_id") or "").strip(),
         str(finding.get("title") or "").strip(),
+        extra,
     )
 
 
 async def aggregate_report_node(state: dict[str, Any]) -> dict[str, Any]:
     raw_findings = state.get("findings") or []
     limitations = list(state.get("execution_limitations") or [])
+    test_summary = state.get("test_summary") or {}
+    verification_status = str(state.get("verification_status") or test_summary.get("verification_status") or "not_run")
+    raw_iter = test_summary.get("iteration")
+    current_iter = int(raw_iter) if isinstance(raw_iter, int) and not isinstance(raw_iter, bool) else None
 
     verified_failures: list[dict[str, Any]] = []
+    resolved_findings: list[dict[str, Any]] = []
     static_findings: list[dict[str, Any]] = []
     llm_hypotheses: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, str, str, int | None, str, str]] = set()
+    seen_keys: set[tuple[str, str, str, int | None, str, str, str]] = set()
 
     for raw in raw_findings:
         if not isinstance(raw, dict):
@@ -184,17 +194,32 @@ async def aggregate_report_node(state: dict[str, Any]) -> dict[str, Any]:
         if warning:
             limitations.append(warning)
         if finding["category"] == "verified_failure":
-            verified_failures.append(finding)
+            f_iter_raw = finding.get("iteration")
+            f_iter = int(f_iter_raw) if isinstance(f_iter_raw, int) and not isinstance(f_iter_raw, bool) else None
+            is_stale = (
+                verification_status == "verified"
+                and current_iter is not None
+                and f_iter is not None
+                and f_iter < current_iter
+            ) or (
+                current_iter is not None
+                and f_iter is not None
+                and f_iter < current_iter
+                and int(test_summary.get("failed") or 0) > 0
+            )
+            if is_stale:
+                resolved_findings.append(finding)
+            else:
+                verified_failures.append(finding)
         elif finding["category"] == "static_finding":
             static_findings.append(finding)
         else:
             llm_hypotheses.append(finding)
 
-    test_summary = state.get("test_summary") or {}
-    verification_status = str(state.get("verification_status") or test_summary.get("verification_status") or "not_run")
     report = {
         "verification_status": verification_status,
         "verified_failures": verified_failures,
+        "resolved_findings": resolved_findings,
         "static_findings": static_findings,
         "llm_hypotheses": llm_hypotheses,
         "test_summary": test_summary,

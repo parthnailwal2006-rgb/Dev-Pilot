@@ -91,10 +91,12 @@ def _interpret_completed_job(
         or (isinstance(failed_count, int) and not isinstance(failed_count, bool) and failed_count > 0)
     )
     if not has_failure:
-        explicit_pass = passed_flag is True or (
-            has_valid_exit_code
-            and exit_code == 0
+        fields_well_typed = (
+            (exit_code is None or (has_valid_exit_code and exit_code == 0))
             and (failed_count is None or (has_valid_failed_count and failed_count == 0))
+        )
+        explicit_pass = fields_well_typed and (
+            passed_flag is True or (has_valid_exit_code and exit_code == 0)
         )
         if explicit_pass:
             return "passed", None
@@ -217,17 +219,7 @@ async def _enqueue_and_poll_jobs(
     wake_event = _get_or_create_wake_event(run_id)
     try:
         while True:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                break
             wake_event.clear()
-            try:
-                await asyncio.wait_for(
-                    wake_event.wait(),
-                    timeout=min(FALLBACK_POLL_INTERVAL_SECONDS, remaining),
-                )
-            except TimeoutError:
-                pass
             async with get_pool().connection() as conn, conn.cursor() as cur:
                 await cur.execute(
                     """
@@ -248,6 +240,16 @@ async def _enqueue_and_poll_jobs(
             if len(rows) == len(job_ids) and all(r[2] in TERMINAL_JOB_STATUSES for r in rows):
                 timed_out = False
                 break
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            try:
+                await asyncio.wait_for(
+                    wake_event.wait(),
+                    timeout=min(FALLBACK_POLL_INTERVAL_SECONDS, remaining),
+                )
+            except TimeoutError:
+                pass
     finally:
         _run_wake_events.pop(run_id, None)
 

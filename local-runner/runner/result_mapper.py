@@ -19,6 +19,7 @@ RETRYABLE_INFRA_STATUSES = frozenset(
         "docker_unavailable",
         "container_create_failed",
         "container_start_failed",
+        "workspace_fetch_transient",
     }
 )
 

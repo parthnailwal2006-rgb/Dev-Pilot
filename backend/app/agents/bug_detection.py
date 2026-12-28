@@ -32,7 +32,10 @@ def _format_static_findings(state: dict[str, Any]) -> tuple[str, list[str]]:
 
 
 async def bug_detection_node(state: dict[str, Any]) -> dict[str, Any]:
-    raw_context = str(state.get("retrieved_context_summary") or "").strip()
+    raw_chunks = state.get("retrieved_chunks")
+    raw_context: str | list[str] = (
+        raw_chunks if isinstance(raw_chunks, list) and raw_chunks else str(state.get("retrieved_context_summary") or "").strip()
+    )
     if not raw_context:
         return {"findings": [], "execution_limitations": ["No code context retrieved for bug detection."]}
 

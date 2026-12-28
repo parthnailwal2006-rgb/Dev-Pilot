@@ -5,7 +5,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.agents.context_packing import pack_context_chunks
 from app.agents.schemas import PatchOutput
+from app.core.errors import AppError
 from app.gateway.gateway import invoke_chat
+from app.mcp.patch_applier import parse_unified_diff
 
 MAX_FIX_CONTEXT_CHARS = 6000
 _CATEGORY_PRIORITY = {"verified_failure": 0, "static_finding": 1, "llm_hypothesis": 2}
@@ -31,7 +33,10 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
     Uses `role_tier="code"` and returns explicit `proposed_patch_status` so downstream
     HITL approval logic distinguishes "no_changes" from "generation_failed".
     """
-    raw_context = str(state.get("retrieved_context_summary") or "").strip()
+    raw_chunks = state.get("retrieved_chunks")
+    raw_context: str | list[str] = (
+        raw_chunks if isinstance(raw_chunks, list) and raw_chunks else str(state.get("retrieved_context_summary") or "").strip()
+    )
     findings = state.get("findings") or []
     actionable = sorted(
         (
@@ -92,6 +97,22 @@ async def fix_generator_node(state: dict[str, Any]) -> dict[str, Any]:
         return out
     if "--- " not in diff or "+++ " not in diff:
         limitations.append("Fix generator returned invalid diff format; patch discarded.")
+        return {
+            "proposed_patch_diff": "",
+            "proposed_patch_status": "generation_failed",
+            "execution_limitations": limitations,
+        }
+    try:
+        parsed_patches = parse_unified_diff(diff)
+    except AppError:
+        limitations.append("Fix generator returned unparseable unified diff; patch discarded.")
+        return {
+            "proposed_patch_diff": "",
+            "proposed_patch_status": "generation_failed",
+            "execution_limitations": limitations,
+        }
+    if not parsed_patches:
+        limitations.append("Fix generator returned empty unified diff; patch discarded.")
         return {
             "proposed_patch_diff": "",
             "proposed_patch_status": "generation_failed",

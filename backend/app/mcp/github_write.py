@@ -242,6 +242,7 @@ async def claim_approved_run_for_write(
     full_name: str,
     expected_digest: str,
     expected_github_repo_id: int | None = None,
+    expected_branch: str | None = None,
 ) -> dict[str, Any]:
     """Atomically claim an approved run for GitHub write (TOCTOU-safe).
 
@@ -251,9 +252,13 @@ async def claim_approved_run_for_write(
     - Stored SHA-256 change-set digest matches `expected_digest`.
     - Canonical GitHub repo ID matches (when supplied or recorded on approval).
     - Target repository `full_name` matches.
+    - Target branch matches `proposed_branch` (when supplied).
     """
     rid = parse_uuid(run_id, code="INVALID_RUN_ID", label="run ID")
     uid = parse_uuid(user_id, code="INVALID_USER_ID", label="user ID")
+    normalized_expected_branch = (
+        expected_branch.strip().removeprefix("refs/heads/") if expected_branch is not None else None
+    )
 
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
@@ -271,6 +276,7 @@ async def claim_approved_run_for_write(
               AND (a.approved_by_user_id IS NULL OR a.approved_by_user_id = %s)
               AND (a.approved_github_repo_id IS NULL OR a.approved_github_repo_id = repo.github_repo_id)
               AND (%s::BIGINT IS NULL OR repo.github_repo_id = %s::BIGINT)
+              AND (%s::TEXT IS NULL OR a.proposed_branch = %s::TEXT)
               AND a.status = 'approved'
               AND (a.expires_at IS NULL OR a.expires_at > NOW())
               AND a.approved_changeset_sha256 = %s
@@ -284,6 +290,8 @@ async def claim_approved_run_for_write(
                 uid,
                 expected_github_repo_id,
                 expected_github_repo_id,
+                normalized_expected_branch,
+                normalized_expected_branch,
                 expected_digest,
             ),
         )
@@ -306,7 +314,8 @@ async def claim_approved_run_for_write(
                    r.user_id,
                    repo.user_id,
                    repo.github_repo_id,
-                   repo.full_name
+                   repo.full_name,
+                   a.proposed_branch
             FROM approvals a
             JOIN runs r ON r.id = a.run_id
             JOIN repositories repo ON repo.id = r.repo_id
@@ -329,6 +338,7 @@ async def claim_approved_run_for_write(
         repo_owner,
         repo_gh_id,
         repo_full_name,
+        proposed_branch,
     ) = existing
 
     if str(run_owner) != uid or str(repo_owner) != uid or (approved_by is not None and str(approved_by) != uid):
@@ -345,6 +355,12 @@ async def claim_approved_run_for_write(
         raise AppError("APPROVAL_REQUIRED", "Run must be explicitly approved before writing to GitHub.", 403)
     if expires_at is not None and expires_at <= datetime.now(UTC):
         raise AppError("APPROVAL_EXPIRED", "Approval has expired. Please review and approve again.", 403)
+    if normalized_expected_branch is not None and str(proposed_branch or "") != normalized_expected_branch:
+        raise AppError(
+            "APPROVAL_BRANCH_MISMATCH",
+            "Target branch does not match the branch approved by the user.",
+            403,
+        )
     if stored_digest != expected_digest:
         raise AppError(
             "APPROVAL_DIGEST_MISMATCH",
@@ -361,7 +377,8 @@ async def _set_approval_status(approval_id: str, status: str) -> None:
             UPDATE approvals
             SET status = %s,
                 consumed_at = CASE WHEN %s = 'approved' THEN NULL ELSE consumed_at END
-            WHERE id = %s;
+            WHERE id = %s
+              AND status = 'consuming';
             """,
             (status, status, approval_id),
         )
@@ -466,6 +483,7 @@ async def create_branch_commit_and_pr(
         full_name=full_name,
         expected_digest=digest,
         expected_github_repo_id=github_repo_id,
+        expected_branch=normalized_branch,
     )
     approval_id = claimed["approval_id"]
     files_payload = [{"path": path, "content": content} for path, content in files_to_commit.items()]
@@ -529,7 +547,16 @@ async def create_branch_commit_and_pr(
         await _set_approval_status(approval_id, "failed" if write_started else "approved")
         raise AppError("GITHUB_MCP_CONNECTION_ERROR", f"GitHub MCP write session failed: {exc}", 502) from exc
     except BaseException:
-        await _set_approval_status(approval_id, "failed" if write_started else "approved")
+        import asyncio
+        import logging
+
+        try:
+            await asyncio.shield(_set_approval_status(approval_id, "failed" if write_started else "approved"))
+        except BaseException:  # noqa: BLE001 - preserve original cancellation/exception
+            logging.getLogger("devpilot.github_write").warning(
+                "Failed to roll back approval %s during cancellation cleanup.",
+                approval_id,
+            )
         raise
 
     pr_url = pr_payload.get("html_url") or pr_payload.get("url")

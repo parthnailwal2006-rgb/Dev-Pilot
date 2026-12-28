@@ -20,7 +20,8 @@ export default function ApprovalPage() {
   const [error, setError] = useState(null);
 
   const stageHint = searchParams.get("stage");
-  const isDocConsentStage = stageHint === "confirm_pr" || runStatus === "awaiting_doc_consent";
+  const isDocConsentStage =
+    runStatus !== null ? runStatus === "awaiting_doc_consent" : stageHint === "confirm_pr";
 
   useEffect(() => {
     let active = true;
@@ -36,7 +37,7 @@ export default function ApprovalPage() {
         const runData = await apiRequest(`/api/runs/${runId}`);
         if (!active) return;
         setRunStatus(runData?.status || null);
-        if (stageHint === "confirm_pr" || runData?.status === "awaiting_doc_consent") {
+        if (runData?.status === "awaiting_doc_consent") {
           setApproval({ approval_status: "pending", diffs: "" });
           return;
         }

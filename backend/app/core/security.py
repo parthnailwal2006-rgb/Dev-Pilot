@@ -51,15 +51,26 @@ def verify_runner_bearer(authorization_header: str | None) -> bool:
     )
 
 
+def _assert_allowlisted_session(data: object) -> dict:
+    if not isinstance(data, dict):
+        raise AppError("UNAUTHENTICATED", "Malformed session payload.", 401)
+    raw_id = data.get("github_user_id", -1)
+    try:
+        user_id = int(raw_id)
+    except (TypeError, ValueError) as exc:
+        raise AppError("UNAUTHENTICATED", "Malformed session payload.", 401) from exc
+    if user_id != settings.allowed_github_user_id:
+        raise AppError("FORBIDDEN", "Account is not allowlisted.", 403)
+    return data
+
+
 def get_current_session(
     devpilot_session: str | None = Cookie(default=None, alias=SESSION_COOKIE_NAME),
 ) -> dict:
     if not devpilot_session:
         raise AppError("UNAUTHENTICATED", "Authentication required.", 401)
     data = verify_payload(devpilot_session)
-    if int(data.get("github_user_id", -1)) != settings.allowed_github_user_id:
-        raise AppError("FORBIDDEN", "Account is not allowlisted.", 403)
-    return data
+    return _assert_allowlisted_session(data)
 
 
 def cookie_kwargs(max_age: int) -> dict:
@@ -77,6 +88,4 @@ def extract_session_from_ws(request_or_ws: HTTPConnection) -> dict:
     if not token:
         raise AppError("UNAUTHENTICATED", "Missing session cookie.", 401)
     data = verify_payload(token)
-    if int(data.get("github_user_id", -1)) != settings.allowed_github_user_id:
-        raise AppError("FORBIDDEN", "Account is not allowlisted.", 403)
-    return data
+    return _assert_allowlisted_session(data)

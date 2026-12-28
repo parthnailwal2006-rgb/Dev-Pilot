@@ -10,6 +10,7 @@ const RUN_BADGE = {
   failed: "badge badge-verified",
   cancelled: "badge badge-static",
   awaiting_approval: "badge badge-static",
+  awaiting_doc_consent: "badge badge-static",
   running: "badge badge-hypothesis",
   queued: "badge badge-hypothesis",
 };
@@ -42,7 +43,9 @@ export default function DashboardPage() {
     };
   }, []);
 
-  const pendingApprovals = runs.filter((r) => r.status === "awaiting_approval");
+  const pendingApprovals = runs.filter(
+    (r) => r.status === "awaiting_approval" || r.status === "awaiting_doc_consent"
+  );
 
   return (
     <Layout>
@@ -71,7 +74,13 @@ export default function DashboardPage() {
                 <AlertTriangle size={18} color="var(--static)" />
                 <strong>{pendingApprovals.length} run(s) waiting for your approval before creating a PR.</strong>
               </div>
-              <Link to={`/runs/${pendingApprovals[0].id}/approval`}>
+              <Link
+                to={
+                  pendingApprovals[0].status === "awaiting_doc_consent"
+                    ? `/runs/${pendingApprovals[0].id}/approval?stage=confirm_pr`
+                    : `/runs/${pendingApprovals[0].id}/approval`
+                }
+              >
                 <button type="button" className="btn">Review Diff</button>
               </Link>
             </div>

@@ -187,13 +187,16 @@ async def list_user_repos(
     return repos
 
 
+_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
 def _validate_repo_full_name(full_name: str) -> str:
-    """Ensure repository identifier is strictly 'owner/repo' with no traversal segments."""
+    """Ensure repository identifier is strictly 'owner/repo' with no traversal or URL metacharacters."""
     cleaned = full_name.strip()
     parts = cleaned.split("/")
     if (
         len(parts) != 2
-        or any(not p or p in {".", ".."} or any(ch.isspace() for ch in p) or "\\" in p for p in parts)
+        or any(not p or p in {".", ".."} or not _REPO_SEGMENT_RE.fullmatch(p) for p in parts)
     ):
         raise AppError("INVALID_REPO", "Repository name must be in 'owner/repo' format.", 400)
     return f"{parts[0]}/{parts[1]}"

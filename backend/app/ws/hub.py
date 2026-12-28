@@ -53,7 +53,7 @@ class ConnectionHub:
         if ws is None:
             return False
         try:
-            await ws.send_json(event)
+            await asyncio.wait_for(ws.send_json(event), timeout=UI_BROADCAST_TIMEOUT_SECONDS)
             return True
         except Exception:  # noqa: BLE001
             logger.warning("Failed to send message to runner socket; clearing connection.")

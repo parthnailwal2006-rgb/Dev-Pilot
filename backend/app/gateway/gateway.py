@@ -303,12 +303,15 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
                     if retry_after is not None
                     else RETRY_DELAYS[min(retry_idx, len(RETRY_DELAYS) - 1)]
                 )
-                await rate_limiter.mark_cooldown(spec, cooldown + _jitter())
+                wait_s = cooldown + _jitter()
+                await rate_limiter.mark_cooldown(spec, wait_s)
+        else:
+            wait_s = RETRY_DELAYS[min(retry_idx, len(RETRY_DELAYS) - 1)] + _jitter()
         if retry_idx < len(RETRY_DELAYS):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 logger.warning("Embedding retry budget (%.1fs) exhausted; failing fast", settings.llm_max_retry_seconds)
                 break
-            await asyncio.sleep(min(RETRY_DELAYS[retry_idx] + _jitter(), remaining))
+            await asyncio.sleep(min(wait_s, remaining))
 
     raise AppError("EMBEDDING_EXHAUSTED", "Gemini embedding failed after retries.", 503) from last_error

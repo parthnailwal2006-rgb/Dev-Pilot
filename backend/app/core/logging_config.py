@@ -9,13 +9,15 @@ _BEARER_PATTERN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{6,}")
 _KNOWN_TOKEN_PATTERN = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|gsk_[A-Za-z0-9]{10,}|nvapi-[A-Za-z0-9_-]{10,}|AIza[0-9A-Za-z_-]{20,})"
 )
+_DB_URL_CREDS_PATTERN = re.compile(r"(postgres(?:ql)?://[^:\s/@]+:)([^@\s]+)(@)")
 
 
 def mask_secrets(text: str) -> str:
-    """Redact credentials, Bearer tokens, and known provider token prefixes."""
+    """Redact credentials, Bearer tokens, DB URL passwords, and known provider token prefixes."""
     masked = _KV_SECRET_PATTERN.sub(r"\1=[REDACTED]", text)
     masked = _BEARER_PATTERN.sub("Bearer [REDACTED]", masked)
     masked = _KNOWN_TOKEN_PATTERN.sub("[REDACTED]", masked)
+    masked = _DB_URL_CREDS_PATTERN.sub(r"\1[REDACTED]\3", masked)
     return masked
 
 

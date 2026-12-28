@@ -14,11 +14,7 @@ from app.db.langgraph_memory import acquire_thread_lock
 from app.db.pool import get_pool
 from app.graph.main_graph import get_compiled_graph
 from app.graph.testing_subgraph import signal_run_jobs_updated
-from app.mcp.github_write import (
-    PROTECTED_BRANCHES,
-    approve_run_changes,
-    revoke_run_approval,
-)
+from app.mcp.github_write import PROTECTED_BRANCHES
 from app.ws.hub import hub
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
@@ -31,15 +27,16 @@ _SNAPSHOT_ERROR_KEY = "__snapshot_error__"
 
 
 async def reconcile_orphaned_runs() -> int:
-    """Mark runs stranded in 'running' state after a process restart as failed."""
-    async with get_pool().connection() as conn, conn.cursor() as cur:
+    """Mark runs stranded in 'queued' or 'running' state after a restart as failed."""
+    async with get_pool().connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(
             """
             UPDATE runs
             SET status = 'failed',
                 error_json = %s,
                 updated_at = NOW()
-            WHERE status = 'running';
+            WHERE status IN ('queued', 'running')
+            RETURNING id;
             """,
             (
                 Jsonb(
@@ -50,7 +47,20 @@ async def reconcile_orphaned_runs() -> int:
                 ),
             ),
         )
-        return cur.rowcount or 0
+        rows = await cur.fetchall()
+        run_ids = [str(r[0]) for r in rows]
+        if run_ids:
+            await cur.execute(
+                """
+                UPDATE execution_jobs
+                SET status = 'cancelled',
+                    updated_at = NOW()
+                WHERE run_id = ANY(%s::uuid[])
+                  AND status IN ('pending', 'leased', 'running');
+                """,
+                (run_ids,),
+            )
+        return len(run_ids)
 
 
 def _set_step_status(run_id: str, node_name: str, status: str) -> None:
@@ -196,9 +206,12 @@ async def _execute_run(initial_state: dict, thread_id: str) -> None:
     try:
         async with get_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                "UPDATE runs SET status = 'running', updated_at = NOW() WHERE id = %s AND status = 'queued';",
+                "UPDATE runs SET status = 'running', updated_at = NOW() WHERE id = %s AND status = 'queued' RETURNING id;",
                 (run_id,),
             )
+            if await cur.fetchone() is None:
+                logger.info("Skipping _execute_run for run_id=%s because it is no longer queued.", run_id)
+                return
         async with acquire_thread_lock(thread_id):
             graph = get_compiled_graph()
             result, has_interrupt = await _stream_graph_and_get_state(graph, initial_state, config, run_id)
@@ -297,6 +310,11 @@ async def _resume_run(run_id: str, thread_id: str, decision: str) -> None:
                     str(last_err.get("message") or "Pull Request creation did not complete."),
                 )
             else:
+                async with get_pool().connection() as conn, conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE runs SET status = 'completed', updated_at = NOW() WHERE id = %s AND status = 'running';",
+                        (run_id,),
+                    )
                 await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"})
     except Exception as exc:
         logger.exception("Run resume failed for run_id=%s", run_id)
@@ -412,11 +430,25 @@ async def cancel_run(run_id: uuid.UUID, session: Annotated[dict, Depends(get_cur
     run_id_str = str(run_id)
     async with get_pool().connection() as conn, conn.transaction(), conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET status = 'cancelled', updated_at = NOW() WHERE id = %s AND user_id = %s RETURNING id;",
+            """
+            UPDATE runs
+            SET status = 'cancelled', updated_at = NOW()
+            WHERE id = %s
+              AND user_id = %s
+              AND status IN ('queued', 'running', 'awaiting_approval', 'awaiting_doc_consent')
+            RETURNING id;
+            """,
             (run_id_str, session["user_id"]),
         )
         if await cur.fetchone() is None:
-            raise AppError("RUN_NOT_FOUND", "Run not found.", 404)
+            await cur.execute(
+                "SELECT status FROM runs WHERE id = %s AND user_id = %s;",
+                (run_id_str, session["user_id"]),
+            )
+            existing = await cur.fetchone()
+            if existing is None:
+                raise AppError("RUN_NOT_FOUND", "Run not found.", 404)
+            raise AppError("RUN_ALREADY_TERMINAL", f"Run is already '{existing[0]}' and cannot be cancelled.", 409)
         await cur.execute(
             "UPDATE execution_jobs SET status = 'cancelled', updated_at = NOW() WHERE run_id = %s AND status IN ('pending','leased','running');",
             (run_id_str,),
@@ -523,53 +555,108 @@ async def decide_approval(
     # Step 2 (or single-step when include_docs=False): authoritative PR approval
     if run_status != "awaiting_approval":
         raise AppError("INVALID_STAGE", "Run is not awaiting PR approval.", 409)
-    async with get_pool().connection() as conn, conn.cursor() as cur:
+
+    from datetime import UTC, datetime, timedelta
+
+    async with get_pool().connection() as conn, conn.transaction(), conn.cursor() as cur:
+        await cur.execute(
+            "SELECT status FROM runs WHERE id = %s AND user_id = %s FOR UPDATE;",
+            (run_id_str, user_id),
+        )
+        locked_run = await cur.fetchone()
+        if locked_run is None:
+            raise AppError("RUN_NOT_FOUND", "Run not found.", 404)
+        if locked_run[0] == "cancelled":
+            raise AppError("RUN_CANCELLED", "Cannot approve or resume a cancelled run.", 409)
+        if locked_run[0] != "awaiting_approval":
+            raise AppError("INVALID_STAGE", "Run is not awaiting PR approval.", 409)
+
         await cur.execute(
             """
             SELECT a.approved_changeset_sha256, a.status
             FROM approvals a
             JOIN runs r ON r.id = a.run_id
-            WHERE a.run_id = %s AND r.user_id = %s;
+            WHERE a.run_id = %s AND r.user_id = %s
+            FOR UPDATE;
             """,
             (run_id_str, user_id),
         )
         approval_row = await cur.fetchone()
-    if approval_row is None or approval_row[1] != "pending":
-        raise AppError("APPROVAL_NOT_PENDING", "No pending approval available to update.", 409)
+        if approval_row is None or approval_row[1] != "pending":
+            raise AppError("APPROVAL_NOT_PENDING", "No pending approval available to update.", 409)
 
-    expected_digest = str(approval_row[0] or "")
-    if body.decision == "approve":
-        await approve_run_changes(
-            run_id=run_id_str,
-            user_id=user_id,
-            expected_digest=expected_digest,
-            decision_comment=body.comment or "",
-        )
-        if body.branch_name or body.pr_title:
-            async with get_pool().connection() as conn, conn.cursor() as cur:
-                await cur.execute(
-                    """
-                    UPDATE approvals
-                    SET proposed_branch = COALESCE(%s, proposed_branch),
-                        proposed_pr_title = COALESCE(%s, proposed_pr_title)
-                    WHERE run_id = %s AND status = 'approved';
-                    """,
-                    (body.branch_name, body.pr_title, run_id_str),
+        expected_digest = str(approval_row[0] or "")
+        if body.decision == "approve":
+            expires_at = datetime.now(UTC) + timedelta(hours=24)
+            await cur.execute(
+                """
+                UPDATE approvals a
+                SET status = 'approved',
+                    approved_by_user_id = %s,
+                    decision_comment = %s,
+                    decided_at = NOW(),
+                    expires_at = %s,
+                    proposed_branch = COALESCE(%s, a.proposed_branch),
+                    proposed_pr_title = COALESCE(%s, a.proposed_pr_title)
+                FROM runs r
+                JOIN repositories repo ON repo.id = r.repo_id
+                WHERE a.run_id = %s
+                  AND r.id = a.run_id
+                  AND r.user_id = %s
+                  AND repo.user_id = %s
+                  AND a.status = 'pending'
+                  AND a.approved_changeset_sha256 = %s
+                RETURNING a.id;
+                """,
+                (
+                    user_id,
+                    body.comment or "",
+                    expires_at,
+                    body.branch_name,
+                    body.pr_title,
+                    run_id_str,
+                    user_id,
+                    user_id,
+                    expected_digest,
+                ),
+            )
+            if await cur.fetchone() is None:
+                raise AppError(
+                    "APPROVAL_UPDATE_FAILED",
+                    "Approval could not be granted (missing run, wrong owner, invalid state, or digest mismatch).",
+                    409,
                 )
-        new_status = "approved"
-        next_run_status = "running"
-    else:
-        await revoke_run_approval(
-            run_id=run_id_str,
-            user_id=user_id,
-            decision_comment=body.comment or "",
-        )
-        new_status = "rejected"
-        next_run_status = "completed"
+            new_status = "approved"
+            next_run_status = "running"
+        else:
+            await cur.execute(
+                """
+                UPDATE approvals a
+                SET status = 'revoked',
+                    decision_comment = %s,
+                    revoked_at = NOW()
+                FROM runs r
+                JOIN repositories repo ON repo.id = r.repo_id
+                WHERE a.run_id = %s
+                  AND r.id = a.run_id
+                  AND r.user_id = %s
+                  AND repo.user_id = %s
+                  AND a.status IN ('pending', 'approved')
+                RETURNING a.id;
+                """,
+                (body.comment or "", run_id_str, user_id, user_id),
+            )
+            if await cur.fetchone() is None:
+                raise AppError(
+                    "APPROVAL_REVOKE_FAILED",
+                    "Approval cannot be revoked (not found, wrong owner, or already being consumed/consumed).",
+                    409,
+                )
+            new_status = "rejected"
+            next_run_status = "completed"
 
-    async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET status = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled' RETURNING id;",
+            "UPDATE runs SET status = %s, updated_at = NOW() WHERE id = %s AND status = 'awaiting_approval' RETURNING id;",
             (next_run_status, run_id_str),
         )
         if await cur.fetchone() is None:

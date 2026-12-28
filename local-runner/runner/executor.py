@@ -214,7 +214,7 @@ def _collect_concolic_admission(
             qualified = rel_posix if label == py_file.name else f"{rel_posix}:{label}"
             skipped.append({**entry, "name": qualified})
 
-        if file_eligible:
+        if file_eligible and not file_skipped:
             eligible_targets.append(f"/workspace/{rel_posix}")
 
     return {
@@ -259,13 +259,18 @@ def run_docker_job(
             "counterexamples_found": 0,
             "skipped_branch_cap": skipped_entries,
         }
-        if skipped_entries and not eligible_entries:
+        if not eligible_targets:
+            msg = (
+                "CrossHair skipped: no fully eligible Python files within AST branch cap."
+                if skipped_entries
+                else "CrossHair skipped: no Python functions found to explore."
+            )
             skipped_payload = ContainerResult(
                 job_id=resolved_job_id,
                 container_name="",
                 status="completed",
                 exit_code=0,
-                stdout="CrossHair skipped: no eligible functions within AST branch cap.",
+                stdout=msg,
                 stderr="",
             ).to_dict()
             skipped_payload["job_type"] = job_type
@@ -290,6 +295,11 @@ def run_docker_job(
     payload["job_type"] = job_type
     payload["image"] = image
     if concolic_summary is not None:
+        if result.status == "completed":
+            ce_count = len(re.findall(r":\d+:\s*error:\s*", result.stdout or "", flags=re.IGNORECASE))
+            concolic_summary["counterexamples_found"] = ce_count
+        else:
+            concolic_summary["counterexamples_found"] = None
         payload["concolic_summary"] = concolic_summary
         payload["skipped_branch_cap"] = concolic_summary["skipped_branch_cap"]
     return payload

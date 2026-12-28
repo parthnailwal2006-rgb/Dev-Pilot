@@ -95,12 +95,29 @@ def test_job_result_body_rejects_oversized_result_json():
 @pytest.mark.asyncio
 async def test_reconcile_orphaned_runs_updates_running_rows():
     pool, cur = _fake_pool_returning(rowcount=2)
+    cur.fetchall = AsyncMock(return_value=[("00000000-0000-0000-0000-000000000001",), ("00000000-0000-0000-0000-000000000002",)])
+    conn = pool.connection
     with patch("app.api.runs.get_pool", return_value=pool):
+        # Provide async context manager for conn.transaction()
+        orig_conn = conn
+
+        @asynccontextmanager
+        async def _conn_with_tx():
+            async with orig_conn() as c:
+                @asynccontextmanager
+                async def _tx():
+                    yield
+                c.transaction = _tx
+                yield c
+
+        pool.connection = _conn_with_tx
         swept = await runs_api.reconcile_orphaned_runs()
     assert swept == 2
-    assert cur.execute.await_count == 1
-    sql = cur.execute.await_args.args[0]
-    assert "WHERE status = 'running'" in sql
+    assert cur.execute.await_count == 2
+    first_sql = cur.execute.await_args_list[0].args[0]
+    second_sql = cur.execute.await_args_list[1].args[0]
+    assert "WHERE status IN ('queued', 'running')" in first_sql
+    assert "UPDATE execution_jobs" in second_sql
 
 
 @pytest.mark.asyncio

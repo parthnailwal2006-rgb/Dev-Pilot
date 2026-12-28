@@ -13,7 +13,7 @@ async def codebase_node(state: dict[str, Any]) -> dict[str, Any]:
     raw_query = state.get("search_query")
     query = (raw_query.strip() if isinstance(raw_query, str) else "") or str(state.get("user_request") or "").strip()
     if not query or not repo_id:
-        return {"retrieved_chunk_ids": [], "retrieved_context_summary": ""}
+        return {"retrieved_chunk_ids": [], "retrieved_chunks": [], "retrieved_context_summary": ""}
 
     chunks = await hybrid_search(repo_id=repo_id, query=query, top_k=8)
     summary_parts = [
@@ -22,5 +22,6 @@ async def codebase_node(state: dict[str, Any]) -> dict[str, Any]:
     ]
     return {
         "retrieved_chunk_ids": [c["id"] for c in chunks],
+        "retrieved_chunks": summary_parts,
         "retrieved_context_summary": "\n\n---\n\n".join(summary_parts),
     }

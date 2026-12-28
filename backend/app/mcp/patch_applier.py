@@ -375,6 +375,23 @@ async def _apply_with_client(
     files_to_commit: dict[str, str] = {}
     for patch in patches:
         if patch.is_new_file:
+            try:
+                await get_file_content(
+                    token,
+                    full_name,
+                    patch.file_path,
+                    ref=expected_sha,
+                    client=client,
+                )
+            except AppError as exc:
+                if exc.code != "GITHUB_NOT_FOUND":
+                    raise
+            else:
+                raise AppError(
+                    "PATCH_APPLY_FAILED",
+                    f"Refusing to overwrite existing file '{patch.file_path}' with a new-file patch.",
+                    422,
+                )
             files_to_commit[patch.file_path] = apply_file_patch("", patch)
             continue
         original = await get_file_content(

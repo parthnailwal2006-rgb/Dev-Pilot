@@ -95,6 +95,8 @@ def compute_retrieval_metrics(
     top_k: int = DEFAULT_TOP_K,
 ) -> dict[str, float]:
     """Compute Hit@K, Recall@K, Precision@K, and reciprocal rank for one case."""
+    if top_k < 1:
+        raise ValueError("top_k must be >= 1")
     norm_expected = {_normalize_path(p) for p in expected_files}
     norm_retrieved: list[str] = []
     seen: set[str] = set()

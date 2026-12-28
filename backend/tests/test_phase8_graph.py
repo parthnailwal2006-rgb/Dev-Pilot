@@ -437,6 +437,9 @@ async def test_enqueue_and_poll_cancels_pending_jobs_when_runner_offline(
         async def execute(self, sql, *args, **kwargs):
             executed_sql.append(sql)
 
+        async def fetchone(self):
+            return ("run-1",)
+
         async def fetchall(self):
             return [(job_id,)]
 
@@ -558,6 +561,9 @@ async def test_execute_run_marks_whitespace_only_patch_completed(
 
         async def execute(self, sql, *args, **kwargs):
             executed_sql.append(sql)
+
+        async def fetchone(self):
+            return ("run-1",)
 
     class _SqlConn:
         async def __aenter__(self):

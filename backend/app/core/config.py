@@ -65,6 +65,17 @@ class Settings(BaseSettings):
     langsmith_api_key: str | None = None
     langsmith_project: str = "devpilot-ai"
 
+    @field_validator("frontend_origin")
+    @classmethod
+    def validate_frontend_origin(cls, value: str) -> str:
+        from urllib.parse import urlsplit
+
+        stripped = value.strip().rstrip("/")
+        parsed = urlsplit(stripped)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
+            raise ValueError("FRONTEND_ORIGIN must be a bare http(s)://host[:port] origin.")
+        return stripped
+
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: str) -> str:

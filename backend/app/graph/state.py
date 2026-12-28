@@ -21,6 +21,7 @@ class DevPilotState(TypedDict, total=False):
     run_concolic: bool
     task_plan: list[dict]
     retrieved_chunk_ids: list[str]
+    retrieved_chunks: list[str]
     retrieved_context_summary: str
     findings: Annotated[list[dict], operator.add]
     test_summary: dict

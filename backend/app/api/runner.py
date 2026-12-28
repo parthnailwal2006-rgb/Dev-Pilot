@@ -405,7 +405,23 @@ async def claim_job(
     if not verify_runner_bearer(authorization):
         raise AppError("UNAUTHORIZED_RUNNER", "Invalid runner token.", 401)
     lease_until = datetime.now(UTC) + timedelta(seconds=LEASE_DURATION_SECONDS)
+    expired_run_ids: list[str] = []
     async with get_pool().connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            """
+            UPDATE execution_jobs
+            SET status = 'expired',
+                lease_owner = NULL,
+                lease_expires_at = NULL,
+                updated_at = NOW()
+            WHERE status IN ('leased', 'running')
+              AND lease_expires_at < NOW()
+              AND attempt_count >= max_attempts
+            RETURNING run_id;
+            """
+        )
+        expired_rows = await cur.fetchall()
+        expired_run_ids = [str(r[0]) for r in expired_rows if r and r[0] is not None]
         await cur.execute(
             """
             WITH candidate AS (
@@ -434,6 +450,8 @@ async def claim_job(
             (x_runner_id, lease_until),
         )
         row = await cur.fetchone()
+    for expired_run_id in set(expired_run_ids):
+        signal_run_jobs_updated(expired_run_id)
     if row is None:
         return {"job": None}
     return {
@@ -473,6 +491,7 @@ async def mark_job_running(
               AND lease_owner = %s
               AND fencing_token = %s
               AND status IN ('leased', 'running')
+              AND (lease_expires_at IS NULL OR lease_expires_at >= NOW())
             RETURNING id;
             """,
             (
@@ -493,7 +512,7 @@ async def mark_job_running(
 @router.get("/api/runner/jobs/{job_id}/workspace")
 async def get_job_workspace(
     job_id: UUID,
-    fencing_token: int | None = Query(default=None, ge=1),
+    fencing_token: int = Query(..., ge=1),
     authorization: str | None = Header(default=None),
     x_runner_id: str = Header(default=DEFAULT_RUNNER_ID),
 ) -> dict[str, Any]:
@@ -516,19 +535,20 @@ async def get_job_workspace(
             JOIN runs rn ON rn.id = j.run_id
             JOIN repositories r ON r.id = rn.repo_id
             JOIN users u ON u.id = rn.user_id
-            WHERE j.id = %s;
+            WHERE j.id = %s
+              AND (j.lease_expires_at IS NULL OR j.lease_expires_at >= NOW());
             """,
             (job_id_str,),
         )
         row = await cur.fetchone()
 
     if row is None:
-        raise AppError("JOB_NOT_FOUND", "Execution job not found.", 404)
+        raise AppError("JOB_NOT_FOUND", "Execution job not found or lease expired.", 404)
 
     db_status, db_owner, db_token, payload_json, full_name, last_indexed_sha, encrypted_token = row
     if db_status not in ("leased", "running") or db_owner != x_runner_id:
         raise AppError("LEASE_NOT_OWNED", "Runner does not hold an active lease for this job.", 409)
-    if fencing_token is not None and int(fencing_token) != int(db_token):
+    if int(fencing_token) != int(db_token):
         raise AppError("STALE_FENCING_TOKEN", "Fencing token does not match active lease.", 409)
 
     payload = payload_json if isinstance(payload_json, dict) else {}
@@ -552,7 +572,7 @@ async def get_job_workspace(
         tree = await get_repo_tree(token, target_repo, commit_sha, client=client)
         candidate_paths: list[str] = []
         for entry in tree.tree:
-            if entry.type != "blob":
+            if entry.type != "blob" or entry.mode == "120000":
                 continue
             if entry.size > MAX_WORKSPACE_FILE_BYTES:
                 truncated = True

@@ -358,7 +358,26 @@ async def _execute_claimed_job(
             except httpx.HTTPError as exc:
                 logger.warning("Could not mark job %s running (%s); continuing locally.", job_id, exc)
 
-            workspace_files = await fetch_job_workspace(client, cfg, headers, job_id, fencing_token)
+            try:
+                workspace_files = await fetch_job_workspace(client, cfg, headers, job_id, fencing_token)
+            except (httpx.HTTPError, TimeoutError) as exc:
+                logger.warning("Transient error fetching workspace for job %s: %s", job_id, exc)
+                fallback = build_result_submission(
+                    idempotency_key=idempotency_key,
+                    fencing_token=fencing_token,
+                    raw_result={
+                        "status": "workspace_fetch_transient",
+                        "exit_code": -1,
+                        "error_code": "WORKSPACE_FETCH_TRANSIENT",
+                        "stderr": str(exc)[:1000],
+                    },
+                )
+                store.save_pending_result(job_id, fallback)
+                rec = store.get_job(job_id)
+                if rec is not None:
+                    await upload_pending_result(client, cfg, headers, store, rec)
+                return
+
             with SandboxWorkspace() as ws:
                 ws.prepare_files(workspace_files)
                 raw_result = await asyncio.to_thread(
