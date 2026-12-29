@@ -11,6 +11,7 @@ from app.core.errors import AppError
 SESSION_COOKIE_NAME = "devpilot_session"
 OAUTH_STATE_COOKIE_NAME = "devpilot_oauth_state"
 SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7  # 7 days
+WS_TICKET_MAX_AGE_SECONDS = 60
 
 _serializer = URLSafeTimedSerializer(settings.session_secret, salt="devpilot-auth")
 _fernet = Fernet(settings.token_encryption_key.encode("utf-8"))
@@ -74,6 +75,8 @@ def get_current_session(
     if not devpilot_session:
         raise AppError("UNAUTHENTICATED", "Authentication required.", 401)
     data = verify_payload(devpilot_session)
+    if data.get("purpose") is not None:
+        raise AppError("UNAUTHENTICATED", "Invalid session token purpose.", 401)
     return _assert_allowlisted_session(data)
 
 
@@ -99,8 +102,16 @@ def delete_cookie_kwargs() -> dict:
 
 
 def extract_session_from_ws(request_or_ws: HTTPConnection) -> dict:
+    ticket = request_or_ws.query_params.get("ticket")
+    if ticket:
+        data = verify_payload(ticket, max_age=WS_TICKET_MAX_AGE_SECONDS)
+        if data.get("purpose") != "ws_ui":
+            raise AppError("UNAUTHENTICATED", "Invalid WebSocket ticket purpose.", 401)
+        return _assert_allowlisted_session(data)
     token = request_or_ws.cookies.get(SESSION_COOKIE_NAME)
     if not token:
         raise AppError("UNAUTHENTICATED", "Missing session cookie.", 401)
     data = verify_payload(token)
+    if data.get("purpose") is not None:
+        raise AppError("UNAUTHENTICATED", "Invalid session token purpose.", 401)
     return _assert_allowlisted_session(data)

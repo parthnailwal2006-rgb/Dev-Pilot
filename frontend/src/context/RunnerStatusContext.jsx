@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { getWsBaseUrl } from "../api/httpClient";
+import { apiRequest, getWsBaseUrl } from "../api/httpClient";
 import { useAuth } from "./AuthContext";
 
 const RunnerStatusContext = createContext(null);
@@ -29,9 +29,31 @@ export function RunnerStatusProvider({ children }) {
     let attempt = 0;
     let cancelled = false;
 
-    function connect() {
+    function scheduleReconnect() {
       if (cancelled) return;
-      const url = `${getWsBaseUrl()}/ws/ui`;
+      const delay = Math.min(30000, 2000 * 2 ** attempt) + Math.floor(Math.random() * 500);
+      attempt += 1;
+      timer = window.setTimeout(connect, delay);
+    }
+
+    async function connect() {
+      if (cancelled) return;
+      let ticket = null;
+      try {
+        const res = await apiRequest("/api/auth/ws-ticket", { method: "POST" });
+        ticket = res?.ticket || null;
+      } catch (err) {
+        if (cancelled) return;
+        if (err?.status === 401 || err?.status === 403) return;
+        scheduleReconnect();
+        return;
+      }
+      if (cancelled) return;
+      if (!ticket) {
+        scheduleReconnect();
+        return;
+      }
+      const url = `${getWsBaseUrl()}/ws/ui?ticket=${encodeURIComponent(ticket)}`;
       ws = new WebSocket(url);
 
       ws.onopen = () => {
@@ -75,9 +97,7 @@ export function RunnerStatusProvider({ children }) {
         setWsConnected(false);
         if (cancelled) return;
         if (event?.code === 1008 || event?.code === 4401 || event?.code === 4403) return;
-        const delay = Math.min(30000, 2000 * 2 ** attempt) + Math.floor(Math.random() * 500);
-        attempt += 1;
-        timer = window.setTimeout(connect, delay);
+        scheduleReconnect();
       };
 
       ws.onerror = () => {

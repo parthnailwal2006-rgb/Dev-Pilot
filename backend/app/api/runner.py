@@ -825,6 +825,11 @@ async def ws_ui(websocket: WebSocket) -> None:
     await websocket.accept()
     hub.ui_sockets.add(websocket)
     try:
+        snapshot = await runner_status({})
+        await websocket.send_json({"type": "runner.status", **snapshot})
+    except Exception:  # noqa: BLE001
+        logger.debug("Initial runner status snapshot unavailable for /ws/ui", exc_info=True)
+    try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:

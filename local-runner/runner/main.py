@@ -643,13 +643,18 @@ async def run_forever() -> None:
                         hb_task = asyncio.create_task(_heartbeat())
                         listen_task = asyncio.create_task(_listen())
                         try:
-                            _, pending = await asyncio.wait(
+                            done, pending = await asyncio.wait(
                                 {hb_task, listen_task},
                                 return_when=asyncio.FIRST_COMPLETED,
                             )
                             for p in pending:
                                 p.cancel()
                             await asyncio.gather(*pending, return_exceptions=True)
+                            for d in done:
+                                if not d.cancelled():
+                                    exc = d.exception()
+                                    if exc is not None:
+                                        raise exc
                         finally:
                             for t in (hb_task, listen_task):
                                 if not t.done():

@@ -13,6 +13,7 @@ from app.core.security import (
     OAUTH_STATE_COOKIE_NAME,
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
+    WS_TICKET_MAX_AGE_SECONDS,
     cookie_kwargs,
     delete_cookie_kwargs,
     encrypt_token,
@@ -137,6 +138,20 @@ async def auth_me(session: Annotated[dict, Depends(get_current_session)]) -> dic
         "github_login": session["github_login"],
         "avatar_url": session.get("avatar_url"),
     }
+
+
+@router.post("/ws-ticket")
+async def create_ws_ticket(session: Annotated[dict, Depends(get_current_session)]) -> dict:
+    """Issue a short-lived signed ticket for cross-origin WebSocket (/ws/ui) authentication."""
+    ticket = sign_payload(
+        {
+            "purpose": "ws_ui",
+            "user_id": session["user_id"],
+            "github_user_id": session["github_user_id"],
+            "github_login": session["github_login"],
+        }
+    )
+    return {"ticket": ticket, "expires_in": WS_TICKET_MAX_AGE_SECONDS}
 
 
 @router.post("/logout", status_code=204)
