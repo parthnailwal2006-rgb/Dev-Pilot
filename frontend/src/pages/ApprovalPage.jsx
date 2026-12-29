@@ -3,7 +3,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Check, X } from "lucide-react";
 import toast from "react-hot-toast";
 import Layout from "../components/Layout";
-import DiffViewer from "../components/DiffViewer";
+import DiffViewer, { MAX_DIFF_LINES } from "../components/DiffViewer";
 import { apiRequest } from "../api/httpClient";
 
 export default function ApprovalPage() {
@@ -18,6 +18,7 @@ export default function ApprovalPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const [confirmFullDiffReviewed, setConfirmFullDiffReviewed] = useState(false);
 
   const stageHint = searchParams.get("stage");
   const isDocConsentStage =
@@ -31,6 +32,7 @@ export default function ApprovalPage() {
       setBranchName("");
       setPrTitle("");
       setComment("");
+      setConfirmFullDiffReviewed(false);
       setLoading(true);
       setError(null);
       try {
@@ -115,6 +117,9 @@ export default function ApprovalPage() {
   }
 
   const alreadyDecided = approval && approval.approval_status && approval.approval_status !== "pending";
+  const isDiffTruncated =
+    typeof approval?.diffs === "string" && approval.diffs.split("\n").length > MAX_DIFF_LINES;
+  const approveBlocked = submitting || (isDiffTruncated && !confirmFullDiffReviewed);
 
   return (
     <Layout>
@@ -219,25 +224,40 @@ export default function ApprovalPage() {
             </div>
 
             {!alreadyDecided && (
-              <div className="row">
-                <button
-                  type="button"
-                  className="btn btn-success"
-                  disabled={submitting}
-                  onClick={() => submitDecision("approve")}
-                >
-                  <Check size={16} />
-                  {submitting ? "Submitting..." : "Approve & Create PR"}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  disabled={submitting}
-                  onClick={() => submitDecision("reject")}
-                >
-                  <X size={16} />
-                  Reject
-                </button>
+              <div className="stack" style={{ gap: 10 }}>
+                {isDiffTruncated && (
+                  <label className="row" style={{ gap: 8, cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={confirmFullDiffReviewed}
+                      onChange={(e) => setConfirmFullDiffReviewed(e.target.checked)}
+                      disabled={submitting}
+                    />
+                    <span className="muted" style={{ fontSize: 13 }}>
+                      I have downloaded and reviewed the full diff (more than {MAX_DIFF_LINES} lines).
+                    </span>
+                  </label>
+                )}
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn btn-success"
+                    disabled={approveBlocked}
+                    onClick={() => submitDecision("approve")}
+                  >
+                    <Check size={16} />
+                    {submitting ? "Submitting..." : "Approve & Create PR"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={submitting}
+                    onClick={() => submitDecision("reject")}
+                  >
+                    <X size={16} />
+                    Reject
+                  </button>
+                </div>
               </div>
             )}
           </>

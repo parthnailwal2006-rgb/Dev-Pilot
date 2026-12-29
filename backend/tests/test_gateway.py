@@ -42,9 +42,11 @@ def test_build_chat_registry_and_select_candidates():
 
         code_candidates = select_candidates("code", {"tool_calling", "structured_output"})
         assert [c.provider for c in code_candidates[:3]] == ["groq", "nvidia", "openrouter"]
-        assert code_candidates[0].model_id == "qwen/qwen3.8-27b"
-        assert code_candidates[1].model_id == "qwen/qwen2.5-coder-32b-instruct"
-        assert code_candidates[2].model_id == "z-ai/glm-5.3:free"
+        from app.gateway.registry import settings as reg_settings
+
+        assert code_candidates[0].model_id == reg_settings.groq_model_code
+        assert code_candidates[1].model_id == reg_settings.nvidia_model_3
+        assert code_candidates[2].model_id == reg_settings.openrouter_model_code
 
         impossible = select_candidates("fast", {"nonexistent_capability"})
         assert impossible == []
@@ -380,6 +382,9 @@ async def test_gateway_embed_texts_empty_and_success():
         vectors = await gateway.embed_texts(["hello"])
 
     assert vectors == [[0.1, 0.2]]
+    fake_embedder.aembed_documents.assert_awaited_once_with(
+        ["hello"], output_dimensionality=gateway.EMBEDDING_DIMENSION
+    )
     limiter.record_usage.assert_awaited_once()
 
 
@@ -420,3 +425,76 @@ async def test_invoke_chat_fails_fast_when_all_candidates_daily_exhausted():
 
     assert exc_info.value.code == "LLM_EXHAUSTED"
     sleep_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gateway_timeout_is_transient_and_falls_back():
+    import asyncio
+
+    from app.gateway import gateway
+
+    groq_spec = ModelSpec(
+        provider="groq",
+        model_id="slow-model",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="groq_default",
+        account_rpm_limit=30,
+        model_rpm_limit=30,
+        priority=10,
+    )
+    nvidia_spec = ModelSpec(
+        provider="nvidia",
+        model_id="fast-fallback",
+        role_tier="reasoning",
+        capabilities=frozenset({"tool_calling"}),
+        account_group="nvidia_default",
+        account_rpm_limit=40,
+        model_rpm_limit=13,
+        priority=20,
+    )
+
+    assert gateway._classify_error(TimeoutError("timed out")) == ("transient", None)
+
+    async def slow_invoke(_messages):
+        await asyncio.sleep(1.0)
+        return MagicMock()
+
+    fast_resp = MagicMock()
+    fast_resp.usage_metadata = {"total_tokens": 11}
+    slow_client = MagicMock()
+    slow_client.ainvoke = AsyncMock(side_effect=slow_invoke)
+    fast_client = MagicMock()
+    fast_client.ainvoke = AsyncMock(return_value=fast_resp)
+
+    limiter = HierarchicalRateLimiter()
+    limiter.is_daily_exhausted = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    limiter.record_usage = AsyncMock()  # type: ignore[method-assign]
+
+    with (
+        patch("app.gateway.gateway.select_candidates", return_value=[groq_spec, nvidia_spec]),
+        patch("app.gateway.gateway.rate_limiter", limiter),
+        patch("app.gateway.gateway._build_client", side_effect=[slow_client, fast_client]),
+        patch("app.gateway.gateway.settings.llm_request_timeout_seconds", 0.05),
+    ):
+        result, meta = await gateway.invoke_chat(["hello"], role_tier="reasoning")
+
+    assert result is fast_resp
+    assert meta["provider"] == "nvidia"
+    limiter.record_usage.assert_awaited_once_with(nvidia_spec, tokens=11)
+
+
+def test_embedder_client_is_cached_and_cleared():
+    from app.gateway import gateway
+
+    gateway.clear_client_cache()
+    with patch("app.gateway.gateway.GoogleGenerativeAIEmbeddings") as mock_cls:
+        mock_cls.side_effect = [MagicMock(), MagicMock()]
+        e1 = gateway._build_embedder("text-embedding-004", "key-a")
+        e2 = gateway._build_embedder("text-embedding-004", "key-a")
+        assert e1 is e2
+        assert mock_cls.call_count == 1
+        gateway.clear_client_cache()
+        e3 = gateway._build_embedder("text-embedding-004", "key-a")
+        assert e3 is not e1
+        assert mock_cls.call_count == 2

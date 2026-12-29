@@ -1,37 +1,46 @@
-const CATEGORY_META = {
-  verified_failure: { label: "Verified Failure", className: "badge badge-verified" },
-  static_finding: { label: "Static Finding", className: "badge badge-static" },
-  llm_hypothesis: { label: "LLM Hypothesis", className: "badge badge-hypothesis" },
-};
+function cleanFixText(raw) {
+  if (!raw || typeof raw !== "string") return "";
+  return raw
+    .replace(/^```[a-zA-Z0-9_-]*\s*\n?/gm, "")
+    .replace(/```\s*$/gm, "")
+    .trim();
+}
 
 export default function FindingCard({ finding }) {
-  const meta = CATEGORY_META[finding.category] || CATEGORY_META.llm_hypothesis;
+  const cleanFix = cleanFixText(finding.suggested_fix);
+  const showVerifiedBadge = finding.category === "verified_failure";
+  const showStaticBadge = finding.category === "static_finding";
 
   return (
     <div className="card stack" style={{ gap: 8 }}>
-      <div className="space-between">
+      <div className="space-between" style={{ gap: 8, flexWrap: "wrap" }}>
         <strong>{finding.title}</strong>
-        <div className="row">
-          <span className={meta.className}>{meta.label}</span>
+        <div className="row" style={{ gap: 6 }}>
+          {showVerifiedBadge && <span className="badge badge-verified">Verified</span>}
+          {showStaticBadge && <span className="badge badge-static">Static Check</span>}
           <span className="badge" style={{ borderColor: "var(--border)" }}>
             {finding.severity || "info"}
           </span>
         </div>
       </div>
 
-      <div className="muted" style={{ fontFamily: "var(--mono)", fontSize: "0.82rem" }}>
-        {finding.file_path}
-        {finding.line_start ? `:${finding.line_start}` : ""}
-        {" • "}tool: {finding.source_tool}
-        {finding.rule_id ? ` (${finding.rule_id})` : ""}
-      </div>
+      {finding.file_path && (
+        <div className="muted" style={{ fontFamily: "var(--mono)", fontSize: "0.82rem" }}>
+          {finding.file_path}
+          {finding.line_start ? `:${finding.line_start}` : ""}
+        </div>
+      )}
 
-      <p style={{ margin: 0 }}>{finding.evidence}</p>
+      {finding.evidence && (
+        <p style={{ margin: 0 }}>
+          <strong>Error:</strong> {finding.evidence}
+        </p>
+      )}
 
-      {finding.suggested_fix && (
-        <div className="mono-box">
-          <strong>Suggested Fix:</strong>{"\n"}
-          {finding.suggested_fix}
+      {cleanFix && (
+        <div className="mono-box" style={{ whiteSpace: "pre-wrap" }}>
+          <strong>Fix:</strong>{"\n"}
+          {cleanFix}
         </div>
       )}
     </div>

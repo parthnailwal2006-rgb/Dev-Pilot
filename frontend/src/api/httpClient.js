@@ -76,6 +76,9 @@ export async function apiRequest(path, options = {}) {
     err.status = response.status;
     err.code = data?.error?.code || "HTTP_ERROR";
     err.details = data?.error?.details || null;
+    if (err.code === "GITHUB_UNAUTHORIZED" && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("devpilot:github-unauthorized"));
+    }
     throw err;
   }
 

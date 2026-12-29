@@ -136,7 +136,7 @@ async def test_stream_graph_flags_aget_state_failure():
         "r1",
     )
     assert has_interrupt is False
-    assert values.get(runs_api._SNAPSHOT_ERROR_KEY) == "db timeout"
+    assert values.get(runs_api._SNAPSHOT_ERROR_KEY) == "Unable to verify final workflow state."
 
 
 @pytest.mark.asyncio

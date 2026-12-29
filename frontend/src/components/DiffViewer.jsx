@@ -1,4 +1,16 @@
-const MAX_DIFF_LINES = 2000;
+export const MAX_DIFF_LINES = 2000;
+
+function downloadFullDiff(diffText, filename = "proposed-changes.diff") {
+  const blob = new Blob([diffText], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
 
 export default function DiffViewer({ diff }) {
   if (typeof diff !== "string" || !diff.trim()) {
@@ -11,8 +23,27 @@ export default function DiffViewer({ diff }) {
   return (
     <div className="mono-box" style={{ padding: 0 }}>
       {isTruncated && (
-        <div className="muted" style={{ padding: "6px 12px", fontSize: 12, borderBottom: "1px solid var(--border)" }}>
-          Diff truncated to first {MAX_DIFF_LINES} of {allLines.length} lines.
+        <div
+          className="space-between"
+          style={{
+            padding: "8px 12px",
+            fontSize: 12,
+            borderBottom: "1px solid var(--border)",
+            background: "rgba(245, 158, 11, 0.12)",
+            color: "#fde68a",
+          }}
+        >
+          <span>
+            Warning: Diff truncated to first {MAX_DIFF_LINES} of {allLines.length} lines. Download the full diff to review every line before approving.
+          </span>
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: "4px 10px", fontSize: 12, marginLeft: 12 }}
+            onClick={() => downloadFullDiff(diff)}
+          >
+            Download full diff
+          </button>
         </div>
       )}
       {lines.map((line, i) => {

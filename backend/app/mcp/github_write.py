@@ -1,5 +1,7 @@
+import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 from datetime import UTC, datetime, timedelta
@@ -19,6 +21,7 @@ REQUIRED_WRITE_MCP_TOOLS = ("create_branch", "push_files", "create_pull_request"
 WRITE_MCP_TOOLS = ",".join(REQUIRED_WRITE_MCP_TOOLS)
 DEFAULT_APPROVAL_TTL_HOURS = 24
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+logger = logging.getLogger("devpilot.github_write")
 
 
 def _validate_commit_paths(files_to_commit: dict[str, str]) -> None:
@@ -278,6 +281,7 @@ async def claim_approved_run_for_write(
               AND (%s::BIGINT IS NULL OR repo.github_repo_id = %s::BIGINT)
               AND (%s::TEXT IS NULL OR a.proposed_branch = %s::TEXT)
               AND a.status = 'approved'
+              AND r.status <> 'cancelled'
               AND (a.expires_at IS NULL OR a.expires_at > NOW())
               AND a.approved_changeset_sha256 = %s
             RETURNING a.id, repo.github_repo_id, repo.full_name;
@@ -315,7 +319,8 @@ async def claim_approved_run_for_write(
                    repo.user_id,
                    repo.github_repo_id,
                    repo.full_name,
-                   a.proposed_branch
+                   a.proposed_branch,
+                   r.status
             FROM approvals a
             JOIN runs r ON r.id = a.run_id
             JOIN repositories repo ON repo.id = r.repo_id
@@ -339,6 +344,7 @@ async def claim_approved_run_for_write(
         repo_gh_id,
         repo_full_name,
         proposed_branch,
+        run_status,
     ) = existing
 
     if str(run_owner) != uid or str(repo_owner) != uid or (approved_by is not None and str(approved_by) != uid):
@@ -349,6 +355,8 @@ async def claim_approved_run_for_write(
         or (expected_github_repo_id is not None and int(repo_gh_id) != int(expected_github_repo_id))
     ):
         raise AppError("REPO_MISMATCH", "Approved run does not match target repository identity.", 403)
+    if run_status == "cancelled":
+        raise AppError("RUN_CANCELLED", "Run was cancelled before writing to GitHub.", 409)
     if status in ("consuming", "consumed"):
         raise AppError("APPROVAL_ALREADY_CONSUMED", "This approval has already been consumed.", 409)
     if status != "approved":
@@ -544,16 +552,18 @@ async def create_branch_commit_and_pr(
         await _set_approval_status(approval_id, "failed" if write_started else "approved")
         raise
     except Exception as exc:
+        logger.exception("GitHub MCP write session failed for run_id=%s", run_id)
         await _set_approval_status(approval_id, "failed" if write_started else "approved")
-        raise AppError("GITHUB_MCP_CONNECTION_ERROR", f"GitHub MCP write session failed: {exc}", 502) from exc
+        raise AppError(
+            "GITHUB_MCP_CONNECTION_ERROR",
+            "GitHub MCP write session failed. Please retry shortly.",
+            502,
+        ) from exc
     except BaseException:
-        import asyncio
-        import logging
-
         try:
             await asyncio.shield(_set_approval_status(approval_id, "failed" if write_started else "approved"))
         except BaseException:  # noqa: BLE001 - preserve original cancellation/exception
-            logging.getLogger("devpilot.github_write").warning(
+            logger.warning(
                 "Failed to roll back approval %s during cancellation cleanup.",
                 approval_id,
             )

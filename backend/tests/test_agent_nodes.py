@@ -247,8 +247,8 @@ async def test_patch_nodes_report_truncation_in_execution_limitations(
     monkeypatch.setattr(fix_generator, "invoke_chat", invoke_mock)
 
     # Whole-chunk packing keeps complete chunks and drops trailing chunks without cutting mid-function
-    two_chunks = f"{'a' * 4000}\n\n---\n\n{'b' * 3000}"
-    many_findings = [{"severity": "high", "title": f"Bug {i}"} for i in range(12)]
+    two_chunks = f"{'a' * 6000}\n\n---\n\n{'b' * 5000}"
+    many_findings = [{"severity": "high", "title": f"Bug {i}"} for i in range(22)]
     fix_res = await fix_generator.fix_generator_node(
         {
             "user_request": "Fix all bugs",
@@ -257,7 +257,7 @@ async def test_patch_nodes_report_truncation_in_execution_limitations(
         }
     )
     assert fix_res["proposed_patch_status"] == "patch_generated"
-    assert any("10 of 12" in note for note in fix_res["execution_limitations"])
+    assert any("20 of 22" in note for note in fix_res["execution_limitations"])
     assert any("top 1 of 2 complete code chunks" in note for note in fix_res["execution_limitations"])
 
     # Oversized single chunk #1 stops instead of sending truncated code to the LLM
@@ -265,7 +265,7 @@ async def test_patch_nodes_report_truncation_in_execution_limitations(
     oversized_res = await fix_generator.fix_generator_node(
         {
             "user_request": "Fix huge function",
-            "retrieved_context_summary": "a" * 6500,
+            "retrieved_context_summary": "a" * 10500,
             "findings": [{"severity": "high", "title": "Bug"}],
         }
     )

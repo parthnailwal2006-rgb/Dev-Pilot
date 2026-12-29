@@ -32,6 +32,11 @@ Copy-Item .env.example .env
 uvicorn app.main:app --reload
 ```
 
+> **Windows note (`psycopg` async):** On Windows, `uvicorn`'s default `ProactorEventLoop` is incompatible with `psycopg` async. Start the backend with `SelectorEventLoop`:
+> ```powershell
+> .\venv\Scripts\python.exe -c "import asyncio, uvicorn; s = uvicorn.Server(uvicorn.Config('app.main:app', host='127.0.0.1', port=8000)); asyncio.run(s.serve(), loop_factory=asyncio.SelectorEventLoop)"
+> ```
+
 ### 3. Local Runner (`local-runner/`)
 ```powershell
 cd local-runner

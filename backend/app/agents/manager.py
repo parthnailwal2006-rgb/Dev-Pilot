@@ -171,7 +171,13 @@ def _finding_dedup_key(finding: dict[str, Any]) -> tuple[str, str, str, int | No
 
 async def aggregate_report_node(state: dict[str, Any]) -> dict[str, Any]:
     raw_findings = state.get("findings") or []
-    limitations = list(state.get("execution_limitations") or [])
+    limitations = list(
+        dict.fromkeys(
+            str(item).strip()
+            for item in (state.get("execution_limitations") or [])
+            if str(item).strip()
+        )
+    )
     test_summary = state.get("test_summary") or {}
     verification_status = str(state.get("verification_status") or test_summary.get("verification_status") or "not_run")
     raw_iter = test_summary.get("iteration")

@@ -24,6 +24,7 @@ dist/
 
 # Temp workspaces & local runner artifacts
 local-runner/workspaces/
+local-runner/runner_state.db*
 tmp/
 .tmp/
 

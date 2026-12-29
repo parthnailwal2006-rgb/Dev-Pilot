@@ -80,6 +80,15 @@ async def _emit_node_update(run_id: str, node_name: str, status: str = "complete
             "status": status,
         }
     )
+    await hub.broadcast_ui(
+        {
+            "type": "job.log",
+            "run_id": run_id,
+            "stream": "system",
+            "line": f"[workflow] {node_name} -> {status}",
+            "message": f"[workflow] {node_name} -> {status}",
+        }
+    )
 
 
 async def _stream_graph_and_get_state(
@@ -134,7 +143,7 @@ async def _stream_graph_and_get_state(
                 type(exc).__name__,
                 exc_info=True,
             )
-            merged_values[_SNAPSHOT_ERROR_KEY] = str(exc)
+            merged_values[_SNAPSHOT_ERROR_KEY] = "Unable to verify final workflow state."
 
     return merged_values, has_interrupt
 
@@ -271,19 +280,23 @@ async def _execute_run(initial_state: dict, thread_id: str) -> None:
                     (run_id,),
                 )
         await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"})
-    except Exception as exc:
+    except Exception:
         logger.exception("Run execution failed for run_id=%s", run_id)
-        await _mark_run_failed(run_id, "RUN_EXECUTION_ERROR", str(exc))
+        await _mark_run_failed(
+            run_id,
+            "RUN_EXECUTION_ERROR",
+            "An internal error occurred while executing the run.",
+        )
 
 
-async def _resume_run(run_id: str, thread_id: str, decision: str) -> None:
+async def _resume_run(run_id: str, thread_id: str, decision: str, stage: str = "pr_approval") -> None:
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 25}
     try:
         async with acquire_thread_lock(thread_id):
             graph = get_compiled_graph()
             result, has_interrupt = await _stream_graph_and_get_state(
                 graph,
-                Command(resume={"decision": decision}),
+                Command(resume={"decision": decision, "stage": stage}),
                 config,
                 run_id,
             )
@@ -316,9 +329,13 @@ async def _resume_run(run_id: str, thread_id: str, decision: str) -> None:
                         (run_id,),
                     )
                 await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"})
-    except Exception as exc:
+    except Exception:
         logger.exception("Run resume failed for run_id=%s", run_id)
-        await _mark_run_failed(run_id, "RUN_RESUME_ERROR", str(exc))
+        await _mark_run_failed(
+            run_id,
+            "RUN_RESUME_ERROR",
+            "An internal error occurred while resuming the run.",
+        )
 
 
 @router.post("", status_code=201)
@@ -408,20 +425,49 @@ async def list_runs(session: Annotated[dict, Depends(get_current_session)]) -> d
 async def get_run(run_id: uuid.UUID, session: Annotated[dict, Depends(get_current_session)]) -> dict:
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "SELECT id, prompt, status, pr_url, report_json, error_json FROM runs WHERE id = %s AND user_id = %s;",
+            "SELECT id, repo_id, prompt, status, pr_url, report_json, error_json FROM runs WHERE id = %s AND user_id = %s;",
             (str(run_id), session["user_id"]),
         )
         row = await cur.fetchone()
-    if row is None:
-        raise AppError("RUN_NOT_FOUND", "Run not found.", 404)
+        if row is None:
+            raise AppError("RUN_NOT_FOUND", "Run not found.", 404)
+        await cur.execute(
+            """
+            SELECT job_type, status, error_code, result_json, updated_at
+            FROM execution_jobs
+            WHERE run_id = %s
+            ORDER BY created_at ASC, id ASC;
+            """,
+            (str(run_id),),
+        )
+        job_rows = await cur.fetchall()
+
+    job_logs: list[dict[str, str]] = []
+    for job_type, job_status, error_code, result_json, _updated_at in job_rows:
+        rj = result_json if isinstance(result_json, dict) else {}
+        exit_code = rj.get("exit_code")
+        summary = f"[docker] {job_type} -> {job_status}"
+        if exit_code is not None:
+            summary += f" (exit_code={exit_code})"
+        if error_code:
+            summary += f" [{error_code}]"
+        job_logs.append({"stream": "system", "line": summary, "message": summary})
+        for key, stream in (("stdout", "stdout"), ("stderr", "stderr")):
+            raw_out = str(rj.get(key) or "").strip()
+            if raw_out:
+                snippet = raw_out[:600]
+                job_logs.append({"stream": stream, "line": snippet, "message": snippet})
+
     return {
         "id": str(row[0]),
-        "prompt": row[1],
-        "status": row[2],
-        "pr_url": row[3],
-        "report": row[4],
-        "error": row[5],
+        "repo_id": str(row[1]),
+        "prompt": row[2],
+        "status": row[3],
+        "pr_url": row[4],
+        "report": row[5],
+        "error": row[6],
         "step_statuses": dict(_run_step_statuses.get(str(row[0]), {})),
+        "job_logs": job_logs,
     }
 
 
@@ -559,12 +605,19 @@ async def decide_approval(
         new_run_status = "running" if body.decision == "approve" else "completed"
         async with get_pool().connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                "UPDATE runs SET status = %s, updated_at = NOW() WHERE id = %s AND status = 'awaiting_doc_consent' RETURNING id;",
-                (new_run_status, run_id_str),
+                """
+                UPDATE runs
+                SET status = %s, updated_at = NOW()
+                WHERE id = %s
+                  AND status = 'awaiting_doc_consent'
+                  AND NOT EXISTS (SELECT 1 FROM approvals WHERE run_id = %s)
+                RETURNING id;
+                """,
+                (new_run_status, run_id_str, run_id_str),
             )
             if await cur.fetchone() is None:
                 raise AppError("INVALID_STAGE", "Run is no longer awaiting PR/doc confirmation.", 409)
-        background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision)
+        background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision, "confirm_pr")
         return {"run_id": run_id_str, "stage": "confirm_pr", "doc_pr_consent": "approved" if body.decision == "approve" else "rejected"}
 
     # Step 2 (or single-step when include_docs=False): authoritative PR approval
@@ -676,5 +729,5 @@ async def decide_approval(
         )
         if await cur.fetchone() is None:
             raise AppError("RUN_CANCELLED", "Run was cancelled before resuming.", 409)
-    background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision)
+    background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision, "pr_approval")
     return {"run_id": run_id_str, "stage": "pr_approval", "approval_status": new_status}

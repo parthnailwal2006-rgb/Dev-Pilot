@@ -1,0 +1,205 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Toaster } from "react-hot-toast";
+import RunDetailPage from "../pages/RunDetailPage";
+import ApprovalPage from "../pages/ApprovalPage";
+import ReposPage from "../pages/ReposPage";
+import { AuthProvider } from "../context/AuthContext";
+import * as httpClient from "../api/httpClient";
+
+const subscribers = new Set();
+
+vi.mock("../api/httpClient", async () => {
+  const actual = await vi.importActual("../api/httpClient");
+  return {
+    ...actual,
+    apiRequest: vi.fn(),
+  };
+});
+
+vi.mock("../context/RunnerStatusContext", () => ({
+  useRunnerStatus: () => ({
+    status: "online",
+    wsConnected: true,
+    subscribe: (fn) => {
+      subscribers.add(fn);
+      return () => subscribers.delete(fn);
+    },
+  }),
+  RunnerStatusProvider: ({ children }) => children,
+}));
+
+function emitWs(msg) {
+  act(() => {
+    for (const fn of subscribers) {
+      fn(msg);
+    }
+  });
+}
+
+function renderWithRouter(ui, initialEntries) {
+  return render(
+    <AuthProvider>
+      <Toaster />
+      <MemoryRouter initialEntries={initialEntries}>{ui}</MemoryRouter>
+    </AuthProvider>
+  );
+}
+
+describe("Critical Frontend Flows", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    subscribers.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("RunDetailPage branches run.completed toast on msg.status and batches job.log frames", async () => {
+    httpClient.apiRequest.mockImplementation((path) => {
+      if (path === "/api/auth/me") return Promise.resolve({ github_login: "parth" });
+      if (path === "/api/runs/run-42") {
+        return Promise.resolve({
+          id: "run-42",
+          status: "running",
+          prompt: "Audit authentication flow",
+          step_statuses: {},
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    renderWithRouter(
+      <Routes>
+        <Route path="/runs/:runId" element={<RunDetailPage />} />
+      </Routes>,
+      ["/runs/run-42"]
+    );
+
+    expect(await screen.findByText(/Audit authentication flow/i)).toBeInTheDocument();
+
+    emitWs({ type: "run.completed", run_id: "run-42", status: "failed" });
+    expect(await screen.findByText("Analysis run failed.")).toBeInTheDocument();
+
+    emitWs({ type: "run.completed", run_id: "run-42", status: "cancelled" });
+    expect(await screen.findByText("Analysis run cancelled.")).toBeInTheDocument();
+
+    emitWs({ type: "run.completed", run_id: "run-42", status: "completed" });
+    expect(await screen.findByText("Analysis run completed!")).toBeInTheDocument();
+
+    emitWs({ type: "job.log", run_id: "run-42", line: "pytest line 1", stream: "stdout" });
+    emitWs({ type: "job.log", run_id: "run-42", line: "pytest line 2", stream: "stdout" });
+    await waitFor(
+      () => {
+        expect(screen.getByText(/pytest line 1/)).toBeInTheDocument();
+        expect(screen.getByText(/pytest line 2/)).toBeInTheDocument();
+      },
+      { timeout: 1000 }
+    );
+  });
+
+  it("ApprovalPage executes Step 1 (confirm_pr) and Step 2 (pr_approval) HITL flows", async () => {
+    const calls = [];
+    httpClient.apiRequest.mockImplementation((path, options) => {
+      calls.push({ path, method: options?.method || "GET", body: options?.body });
+      if (path === "/api/auth/me") return Promise.resolve({ github_login: "parth" });
+      if (path === "/api/runs/run-hitl-1") {
+        return Promise.resolve({ id: "run-hitl-1", status: "awaiting_doc_consent" });
+      }
+      if (path === "/api/runs/run-hitl-1/approval" && options?.method === "POST") {
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve(null);
+    });
+
+    const { unmount } = renderWithRouter(
+      <Routes>
+        <Route path="/runs/:runId/approval" element={<ApprovalPage />} />
+        <Route path="/runs/:runId" element={<div>Run Detail Redirect</div>} />
+      </Routes>,
+      ["/runs/run-hitl-1/approval?stage=confirm_pr"]
+    );
+
+    expect(await screen.findByText(/Step 1 of 2: Documentation & PR Confirmation/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Generate Docs & Prepare PR/i }));
+
+    await waitFor(() => {
+      const postCall = calls.find((c) => c.method === "POST" && c.path === "/api/runs/run-hitl-1/approval");
+      expect(postCall).toBeTruthy();
+      expect(JSON.parse(postCall.body)).toMatchObject({ decision: "approve", stage: "confirm_pr" });
+    });
+    unmount();
+
+    calls.length = 0;
+    httpClient.apiRequest.mockImplementation((path, options) => {
+      calls.push({ path, method: options?.method || "GET", body: options?.body });
+      if (path === "/api/auth/me") return Promise.resolve({ github_login: "parth" });
+      if (path === "/api/runs/run-hitl-2") {
+        return Promise.resolve({ id: "run-hitl-2", status: "awaiting_approval" });
+      }
+      if (path === "/api/runs/run-hitl-2/approval" && (!options || options.method !== "POST")) {
+        return Promise.resolve({
+          approval_status: "pending",
+          proposed_branch: "devpilot/fix-auth",
+          proposed_pr_title: "Fix auth validation bug",
+          diffs: "--- a/auth.py\n+++ b/auth.py\n@@ -1 +1 @@\n-pass\n+return True",
+        });
+      }
+      if (path === "/api/runs/run-hitl-2/approval" && options?.method === "POST") {
+        return Promise.resolve({ ok: true });
+      }
+      return Promise.resolve(null);
+    });
+
+    renderWithRouter(
+      <Routes>
+        <Route path="/runs/:runId/approval" element={<ApprovalPage />} />
+        <Route path="/runs/:runId" element={<div>Run Detail Redirect</div>} />
+      </Routes>,
+      ["/runs/run-hitl-2/approval"]
+    );
+
+    expect(await screen.findByDisplayValue("devpilot/fix-auth")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Approve & Create PR/i }));
+
+    await waitFor(() => {
+      const postCall = calls.find((c) => c.method === "POST" && c.path === "/api/runs/run-hitl-2/approval");
+      expect(postCall).toBeTruthy();
+      expect(JSON.parse(postCall.body)).toMatchObject({
+        decision: "approve",
+        stage: "pr_approval",
+        branch_name: "devpilot/fix-auth",
+        pr_title: "Fix auth validation bug",
+      });
+    });
+  });
+
+  it("ReposPage renders repos and triggers incremental indexing", async () => {
+    const calls = [];
+    httpClient.apiRequest.mockImplementation((path, options) => {
+      calls.push({ path, method: options?.method || "GET" });
+      if (path === "/api/auth/me") return Promise.resolve({ github_login: "parth" });
+      if (path === "/api/repos") {
+        return Promise.resolve([
+          { id: "repo-1", full_name: "parth/devpilot", primary_language: "Python", index_status: "idle" },
+        ]);
+      }
+      if (path === "/api/repos/repo-1/index" && options?.method === "POST") {
+        return Promise.resolve({ status: "indexing" });
+      }
+      return Promise.resolve(null);
+    });
+
+    renderWithRouter(<ReposPage />, ["/repos"]);
+
+    expect(await screen.findByText("parth/devpilot")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Index Repo/i }));
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "POST" && c.path === "/api/repos/repo-1/index")).toBe(true);
+      expect(screen.getAllByText(/Incremental AST indexing started/i).length).toBeGreaterThanOrEqual(1);
+    });
+  });
+});

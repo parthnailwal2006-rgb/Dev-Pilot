@@ -14,6 +14,7 @@ from app.core.security import (
     SESSION_COOKIE_NAME,
     SESSION_MAX_AGE_SECONDS,
     cookie_kwargs,
+    delete_cookie_kwargs,
     encrypt_token,
     get_current_session,
     sign_payload,
@@ -92,7 +93,7 @@ async def github_callback(
         return RedirectResponse(url=f"{login_base}?error=oauth_failed", status_code=302)
     if gh_id != settings.allowed_github_user_id:
         resp = RedirectResponse(url=f"{login_base}?error=forbidden", status_code=302)
-        resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/")
+        resp.delete_cookie(OAUTH_STATE_COOKIE_NAME, **delete_cookie_kwargs())
         return resp
 
     encrypted = encrypt_token(access_token)
@@ -124,7 +125,7 @@ async def github_callback(
         }
     )
     redirect = RedirectResponse(url=f"{settings.frontend_origin}/", status_code=302)
-    redirect.delete_cookie(OAUTH_STATE_COOKIE_NAME, path="/")
+    redirect.delete_cookie(OAUTH_STATE_COOKIE_NAME, **delete_cookie_kwargs())
     redirect.set_cookie(key=SESSION_COOKIE_NAME, value=session_token, **cookie_kwargs(SESSION_MAX_AGE_SECONDS))
     return redirect
 
@@ -141,5 +142,5 @@ async def auth_me(session: Annotated[dict, Depends(get_current_session)]) -> dic
 @router.post("/logout", status_code=204)
 async def auth_logout() -> Response:
     response = Response(status_code=204)
-    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(SESSION_COOKIE_NAME, **delete_cookie_kwargs())
     return response

@@ -10,14 +10,17 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     frontend_origin: str = "http://localhost:5173"
+    trust_proxy_headers: bool = False
+    trusted_proxy_hops: int = Field(default=1, ge=1)
 
     # Neon PostgreSQL (SSL required in production)
     database_url: str = Field(min_length=1)
     db_pool_min_size: int = Field(default=1, ge=1)
     db_pool_max_size: int = Field(default=10, ge=1)
 
-    # Bounded wall-clock retry budget for LLM/embedding invocations
+    # Bounded wall-clock retry budget and per-request timeout for LLM/embedding invocations
     llm_max_retry_seconds: float = Field(default=60.0, gt=0)
+    llm_request_timeout_seconds: float = Field(default=60.0, gt=0)
 
     # Auth & Session (single-user allowlist)
     session_secret: str = Field(min_length=1)
@@ -48,9 +51,9 @@ class Settings(BaseSettings):
 
     # NVIDIA free plan limits
     nvidia_account_rpm_limit: int = 40
-    nvidia_model_1: str = "meta/llama-3.1-70b-instruct"
-    nvidia_model_2: str = "mistralai/mixtral-8x22b-instruct-v0.1"
-    nvidia_model_3: str = "qwen/qwen2.5-coder-32b-instruct"
+    nvidia_model_1: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    nvidia_model_2: str = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+    nvidia_model_3: str = "qwen/qwen4-35b-a3b"
     nvidia_per_model_rpm_limit: int = 13
 
     # OpenRouter :free fallback limits (account-wide 20 RPM, 50 RPD; resets 00:00 UTC)

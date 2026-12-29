@@ -1,5 +1,7 @@
 import asyncio
 import hashlib
+import re
+from pathlib import PurePosixPath
 from typing import Any, Literal
 
 from langgraph.graph import END, START, StateGraph
@@ -38,7 +40,56 @@ _JOB_TOOL_MAP: dict[str, tuple[str, str, bool]] = {
     "python_static": ("static_finding", "ruff", False),
     "python_test": ("verified_failure", "pytest", True),
     "python_concolic": ("verified_failure", "crosshair", True),
+    "js_static": ("static_finding", "eslint", False),
+    "semgrep_scan": ("static_finding", "semgrep", False),
 }
+_CHUNK_FILE_RE = re.compile(r"^FILE:\s+([^:\s]+):\d+-\d+", re.MULTILINE)
+_JS_EXTENSIONS = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"})
+
+
+def _detect_context_extensions(state: DevPilotState) -> set[str]:
+    exts: set[str] = set()
+    raw_chunks = state.get("retrieved_chunks")
+    text_sources: list[str] = []
+    if isinstance(raw_chunks, list):
+        text_sources.extend(str(c) for c in raw_chunks if c)
+    summary = state.get("retrieved_context_summary")
+    if isinstance(summary, str) and summary.strip():
+        text_sources.append(summary)
+    for text in text_sources:
+        for rel_path in _CHUNK_FILE_RE.findall(text):
+            suffix = PurePosixPath(rel_path).suffix.lower()
+            if suffix:
+                exts.add(suffix)
+    return exts
+
+
+def _select_language_jobs(state: DevPilotState, *, include_tests: bool) -> list[str]:
+    """Pick Docker job types matching the file languages present in retrieved context."""
+    exts = _detect_context_extensions(state)
+    if not exts:
+        # Fallback preserves legacy Python-default behavior when context has no FILE headers.
+        if include_tests:
+            jobs = ["python_static", "python_test"]
+            if state.get("run_concolic", True):
+                jobs.append("python_concolic")
+            return jobs
+        return ["python_static"]
+
+    jobs = []
+    has_py = ".py" in exts
+    has_js = bool(exts & _JS_EXTENSIONS)
+    if has_py:
+        jobs.append("python_static")
+        if include_tests:
+            jobs.append("python_test")
+            if state.get("run_concolic", True):
+                jobs.append("python_concolic")
+    if has_js:
+        jobs.append("js_static")
+    if not has_py or not include_tests or has_js:
+        jobs.append("semgrep_scan")
+    return jobs or ["semgrep_scan"]
 
 TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 VerificationStatus = Literal["verified", "failed", "incomplete", "not_run"]
@@ -90,6 +141,21 @@ def _interpret_completed_job(
         or (has_valid_exit_code and exit_code != 0)
         or (isinstance(failed_count, int) and not isinstance(failed_count, bool) and failed_count > 0)
     )
+    if has_failure:
+        combined_err = f"{result_data.get('stdout') or ''}\n{result_data.get('stderr') or ''}".lower()
+        if job_type == "python_test" and exit_code == 5:
+            return "skipped", {
+                "limitation": "No pytest tests were collected; dynamic test verification was skipped."
+            }
+        if job_type == "js_static" and exit_code == 2 and "couldn't find an eslint.config" in combined_err:
+            return "skipped", {
+                "limitation": "ESLint skipped: target repository does not provide an eslint.config file."
+            }
+        if job_type == "python_concolic" and exit_code == 2 and "could not import your code" in combined_err:
+            return "skipped", {
+                "limitation": "CrossHair skipped: target Python module could not be imported inside the offline sandbox."
+            }
+
     if not has_failure:
         fields_well_typed = (
             (exit_code is None or (has_valid_exit_code and exit_code == 0))
@@ -267,7 +333,7 @@ async def _enqueue_and_poll_jobs(
     findings: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
     limitations: list[str] = []
-    executed = passed = failed = infra_errors = 0
+    executed = passed = failed = skipped_tool = infra_errors = 0
 
     if cancelled:
         async with get_pool().connection() as conn, conn.cursor() as cur:
@@ -297,11 +363,14 @@ async def _enqueue_and_poll_jobs(
         }
 
     concolic_summary: dict[str, Any] = {}
+    workspace_truncated = False
     for row in rows:
         job_id, job_type, job_status, result_json, error_code = row
         if job_status == "completed":
             executed += 1
             result_data = result_json if isinstance(result_json, dict) else {}
+            if result_data.get("workspace_truncated") is True:
+                workspace_truncated = True
             if job_type == "python_concolic" and isinstance(result_data.get("concolic_summary"), dict):
                 concolic_summary = dict(result_data["concolic_summary"])
             elif job_type == "python_concolic" and result_data:
@@ -313,6 +382,11 @@ async def _enqueue_and_poll_jobs(
             outcome_state, finding = _interpret_completed_job(str(job_id), str(job_type), result_data, iteration)
             if outcome_state == "passed":
                 passed += 1
+            elif outcome_state == "skipped":
+                executed -= 1
+                skipped_tool += 1
+                if isinstance(finding, dict) and finding.get("limitation"):
+                    limitations.append(str(finding["limitation"]))
             elif outcome_state == "failed":
                 failed += 1
                 if finding is not None:
@@ -330,6 +404,11 @@ async def _enqueue_and_poll_jobs(
             errors.append({"code": code, "message": msg, "job_id": str(job_id), "job_type": str(job_type)})
             limitations.append(msg)
 
+    if workspace_truncated:
+        limitations.append(
+            f"Workspace snapshot was truncated for {key_prefix} (repository exceeded file or size limit); checks ran on a partial snapshot."
+        )
+
     unresolved = max(0, len(job_ids) - executed - infra_errors)
     if timed_out:
         async with get_pool().connection() as conn, conn.cursor() as cur:
@@ -346,7 +425,7 @@ async def _enqueue_and_poll_jobs(
             f"Execution polling timed out for {key_prefix}; {unresolved} job(s) expired."
         )
 
-    skipped = max(0, requested - executed)
+    skipped = max(skipped_tool, requested - executed)
     status = compute_verification_status(
         requested=requested,
         executed=executed,
@@ -375,7 +454,7 @@ async def static_scan_job_node(state: DevPilotState) -> dict[str, Any]:
     """Run deterministic Docker static analysis BEFORE bug_detection & code_review (architecture.md)."""
     outcome = await _enqueue_and_poll_jobs(
         state=state,
-        job_types=["python_static"],
+        job_types=_select_language_jobs(state, include_tests=False),
         key_prefix="pre-scan",
         patch_diff="",
         iteration=0,
@@ -394,9 +473,7 @@ async def run_testing_cycle(state: DevPilotState) -> dict[str, Any]:
     """Re-run static, dynamic, and optional concolic checks on the patched code in Docker."""
     current = dict(state.get("test_summary") or {})
     iteration = int(current.get("iteration", 0)) + 1
-    job_types = ["python_static", "python_test"]
-    if state.get("run_concolic", True):
-        job_types.append("python_concolic")
+    job_types = _select_language_jobs(state, include_tests=True)
 
     outcome = await _enqueue_and_poll_jobs(
         state=state,

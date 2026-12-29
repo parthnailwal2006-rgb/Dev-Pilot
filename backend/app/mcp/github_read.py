@@ -1,9 +1,11 @@
 import asyncio
 import base64
+import io
 import logging
 import re
 import secrets
-from collections.abc import AsyncIterator
+import tarfile
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from urllib.parse import quote, urlparse
 
@@ -283,3 +285,123 @@ async def get_file_content(
         return raw_bytes.decode("utf-8")
     except (ValueError, UnicodeDecodeError) as exc:
         raise AppError("GITHUB_INVALID_ENCODING", f"File '{path}' is not valid UTF-8.", 422) from exc
+
+
+async def get_repo_archive_files(
+    token: str,
+    full_name: str,
+    ref: str,
+    *,
+    max_files: int = 200,
+    max_file_bytes: int = 200_000,
+    max_total_bytes: int = 8_000_000,
+    max_archive_bytes: int = 50_000_000,
+    file_filter: Callable[[str, int], bool] | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> tuple[dict[str, str], bool]:
+    """Download a repository tarball at ``ref`` and safely extract eligible UTF-8 text files.
+
+    Returns ``(files, truncated)`` in one HTTP request (following GitHub's archive redirect)
+    instead of issuing one REST call per file.
+    """
+    safe_repo = _validate_repo_full_name(full_name)
+    encoded_ref = quote(ref.strip(), safe="")
+    if not encoded_ref:
+        raise AppError("INVALID_REF", "Repository ref must not be empty.", 400)
+    url = f"{GITHUB_API}/repos/{safe_repo}/tarball/{encoded_ref}"
+
+    async with _use_client(client) as active_client:
+        archive_bytes = b""
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                async with active_client.stream(
+                    "GET",
+                    url,
+                    headers=_headers(token),
+                    follow_redirects=True,
+                ) as resp:
+                    if resp.status_code == 200:
+                        chunks: list[bytes] = []
+                        received = 0
+                        async for chunk in resp.aiter_bytes():
+                            received += len(chunk)
+                            if received > max_archive_bytes:
+                                raise AppError(
+                                    "GITHUB_ARCHIVE_TOO_LARGE",
+                                    "Repository archive exceeds maximum allowed download size.",
+                                    413,
+                                )
+                            chunks.append(chunk)
+                        archive_bytes = b"".join(chunks)
+                        break
+
+                    is_rate_limit_403 = (
+                        resp.status_code == 403 and resp.headers.get("X-RateLimit-Remaining") == "0"
+                    )
+                    if (resp.status_code in TRANSIENT_STATUS_CODES or is_rate_limit_403) and attempt < MAX_RETRIES:
+                        wait = _parse_retry_wait(resp, attempt)
+                        if wait is not None:
+                            await asyncio.sleep(wait + _jitter())
+                            continue
+                    _raise_for_github_status(resp, "downloading repository archive")
+            except httpx.TimeoutException as exc:
+                if attempt < MAX_RETRIES:
+                    await asyncio.sleep(RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)] + _jitter())
+                    continue
+                raise AppError("GITHUB_TIMEOUT", "GitHub request timed out while downloading repository archive.", 504) from exc
+            except httpx.HTTPError as exc:
+                if attempt < MAX_RETRIES:
+                    await asyncio.sleep(RETRY_DELAYS[min(attempt, len(RETRY_DELAYS) - 1)] + _jitter())
+                    continue
+                raise AppError("GITHUB_NETWORK_ERROR", "GitHub network error while downloading repository archive.", 502) from exc
+
+    files: dict[str, str] = {}
+    total_bytes = 0
+    truncated = False
+
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tf:
+            for member in tf.getmembers():
+                # Strictly allow regular files only (no symlinks, hardlinks, devices, FIFOs).
+                if not member.isfile():
+                    continue
+                raw_name = member.name.lstrip("./")
+                if "/" not in raw_name:
+                    continue
+                # GitHub tarballs wrap contents in a single top-level "<owner>-<repo>-<sha>/" directory.
+                rel_path = raw_name.split("/", 1)[1]
+                try:
+                    safe_rel = _validate_repo_file_path(rel_path)
+                except AppError:
+                    continue
+                if member.size > max_file_bytes:
+                    truncated = True
+                    continue
+                if file_filter is not None and not file_filter(safe_rel, member.size):
+                    continue
+                if len(files) >= max_files:
+                    truncated = True
+                    break
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    continue
+                raw_content = extracted.read(max_file_bytes + 1)
+                if len(raw_content) > max_file_bytes:
+                    truncated = True
+                    continue
+                try:
+                    text = raw_content.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+                encoded_len = len(text.encode("utf-8"))
+                if total_bytes + encoded_len > max_total_bytes:
+                    truncated = True
+                    break
+                files[safe_rel] = text
+                total_bytes += encoded_len
+    except (tarfile.TarError, OSError) as exc:
+        raise AppError("GITHUB_INVALID_RESPONSE", "Malformed repository archive from GitHub.", 502) from exc
+
+    if truncated:
+        logger.warning("GitHub archive workspace truncated for repo=%s ref=%s", safe_repo, ref)
+    return files, truncated

@@ -219,6 +219,7 @@ async def _recover_existing_job(
     store: RunnerStateStore,
     active_ids: set[str],
     record: LocalJobRecord,
+    client: httpx.AsyncClient | None = None,
 ) -> None:
     """Attach to a surviving container (running or exited), persist result, and upload."""
     if record.job_id in active_ids:
@@ -241,8 +242,11 @@ async def _recover_existing_job(
         store.save_pending_result(record.job_id, submission)
         updated = store.get_job(record.job_id)
         if updated is not None:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            if client is not None:
                 await upload_pending_result(client, cfg, headers, store, updated)
+            else:
+                async with httpx.AsyncClient(timeout=20.0) as temp_client:
+                    await upload_pending_result(temp_client, cfg, headers, store, updated)
     except Exception:
         logger.exception("Error while recovering job %s", record.job_id)
     finally:
@@ -255,7 +259,7 @@ async def fetch_job_workspace(
     headers: dict[str, str],
     job_id: str,
     fencing_token: int,
-) -> dict[str, str]:
+) -> tuple[dict[str, str], bool]:
     """Fetch materialized repository files (with patch_diff already applied) from the backend."""
     resp = await client.get(
         f"{cfg.backend_base_url}/api/runner/jobs/{job_id}/workspace",
@@ -269,6 +273,7 @@ async def fetch_job_workspace(
         )
     body = _parse_json_dict(resp, f"/jobs/{job_id}/workspace")
     raw_files = body.get("files") if body else None
+    truncated = bool(body.get("truncated", False)) if body else False
     if not isinstance(raw_files, dict) or not raw_files:
         raise RuntimeError(f"Workspace snapshot for job {job_id} returned no files.")
     files: dict[str, str] = {}
@@ -277,7 +282,7 @@ async def fetch_job_workspace(
             files[rel_path] = content
     if not files:
         raise RuntimeError(f"Workspace snapshot for job {job_id} contained no valid text files.")
-    return files
+    return files, truncated
 
 
 async def _execute_claimed_job(
@@ -285,128 +290,101 @@ async def _execute_claimed_job(
     headers: dict[str, str],
     store: RunnerStateStore,
     active_ids: set[str],
-) -> None:
-    """Claim one job, persist metadata, execute in Docker, persist result, and upload."""
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        try:
-            claim_resp = await client.post(
-                f"{cfg.backend_base_url}/api/runner/jobs/claim",
-                headers=headers,
-            )
-        except httpx.HTTPError as exc:
-            logger.warning("Failed to claim job: %s", exc)
-            return
+    client: httpx.AsyncClient | None = None,
+    log_cb: Any | None = None,
+) -> bool:
+    """Claim one job, persist metadata, execute in Docker, persist result, and upload.
 
-        if claim_resp.status_code != 200:
-            return
-        claim_body = _parse_json_dict(claim_resp, "/jobs/claim")
-        job = claim_body.get("job") if claim_body else None
-        if not isinstance(job, dict):
-            return
+    Returns True if a job was claimed (so the caller should keep draining the queue),
+    or False when no claimable job is available.
+    """
+    if client is None:
+        async with httpx.AsyncClient(timeout=20.0) as temp_client:
+            return await _execute_claimed_job(cfg, headers, store, active_ids, client=temp_client, log_cb=log_cb)
 
-        try:
-            job_id = str(job["id"])
-            if not _SAFE_JOB_ID_RE.match(job_id):
-                logger.error("Rejected claimed job with invalid job_id: %r", job_id)
-                return
-            run_id = str(job["run_id"])
-            idempotency_key = str(job["idempotency_key"])
-            fencing_token = int(job["fencing_token"])
-            job_type = str(job["job_type"])
-            container_name = _safe_container_name(job_id)
-        except (KeyError, TypeError, ValueError) as exc:
-            logger.error("Rejected malformed claimed job payload: %s (%r)", exc, job)
-            return
-
-        # Persist job metadata BEFORE starting Docker (Scenario 1 crash recovery).
-        store.record_job_started(
-            job_id=job_id,
-            run_id=run_id,
-            idempotency_key=idempotency_key,
-            fencing_token=fencing_token,
-            job_type=job_type,
-            container_name=container_name,
+    try:
+        claim_resp = await client.post(
+            f"{cfg.backend_base_url}/api/runner/jobs/claim",
+            headers=headers,
         )
-        active_ids.add(job_id)
+    except httpx.HTTPError as exc:
+        logger.warning("Failed to claim job: %s", exc)
+        return False
+
+    if claim_resp.status_code != 200:
+        return False
+    claim_body = _parse_json_dict(claim_resp, "/jobs/claim")
+    job = claim_body.get("job") if claim_body else None
+    if not isinstance(job, dict):
+        return False
+
+    try:
+        job_id = str(job["id"])
+        if not _SAFE_JOB_ID_RE.match(job_id):
+            logger.error("Rejected claimed job with invalid job_id: %r", job_id)
+            return False
+        run_id = str(job["run_id"])
+        idempotency_key = str(job["idempotency_key"])
+        fencing_token = int(job["fencing_token"])
+        job_type = str(job["job_type"])
+        container_name = _safe_container_name(job_id)
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.error("Rejected malformed claimed job payload: %s (%r)", exc, job)
+        return False
+
+    # Persist job metadata BEFORE starting Docker (Scenario 1 crash recovery).
+    store.record_job_started(
+        job_id=job_id,
+        run_id=run_id,
+        idempotency_key=idempotency_key,
+        fencing_token=fencing_token,
+        job_type=job_type,
+        container_name=container_name,
+    )
+    active_ids.add(job_id)
+
+    try:
+        # Best-effort transition leased -> running.
+        try:
+            start_resp = await client.post(
+                f"{cfg.backend_base_url}/api/runner/jobs/{job_id}/start",
+                headers=headers,
+                json={
+                    "idempotency_key": idempotency_key,
+                    "fencing_token": fencing_token,
+                    "container_name": container_name,
+                },
+            )
+            if start_resp.status_code == 200:
+                start_body = _parse_json_dict(start_resp, f"/jobs/{job_id}/start")
+                if start_body is not None and not start_body.get("started", True):
+                    logger.warning("Lease lost before starting job %s; aborting.", job_id)
+                    store.mark_dropped(job_id)
+                    return True
+            elif start_resp.status_code in (400, 404, 409, 422):
+                logger.warning(
+                    "Backend rejected /start for job %s (HTTP %s); aborting stale lease.",
+                    job_id,
+                    start_resp.status_code,
+                )
+                store.mark_dropped(job_id)
+                return True
+        except httpx.HTTPError as exc:
+            logger.warning("Could not mark job %s running (%s); continuing locally.", job_id, exc)
 
         try:
-            # Best-effort transition leased -> running.
-            try:
-                start_resp = await client.post(
-                    f"{cfg.backend_base_url}/api/runner/jobs/{job_id}/start",
-                    headers=headers,
-                    json={
-                        "idempotency_key": idempotency_key,
-                        "fencing_token": fencing_token,
-                        "container_name": container_name,
-                    },
-                )
-                if start_resp.status_code == 200:
-                    start_body = _parse_json_dict(start_resp, f"/jobs/{job_id}/start")
-                    if start_body is not None and not start_body.get("started", True):
-                        logger.warning("Lease lost before starting job %s; aborting.", job_id)
-                        store.mark_dropped(job_id)
-                        return
-                elif start_resp.status_code in (400, 404, 409, 422):
-                    logger.warning(
-                        "Backend rejected /start for job %s (HTTP %s); aborting stale lease.",
-                        job_id,
-                        start_resp.status_code,
-                    )
-                    store.mark_dropped(job_id)
-                    return
-            except httpx.HTTPError as exc:
-                logger.warning("Could not mark job %s running (%s); continuing locally.", job_id, exc)
-
-            try:
-                workspace_files = await fetch_job_workspace(client, cfg, headers, job_id, fencing_token)
-            except (httpx.HTTPError, TimeoutError) as exc:
-                logger.warning("Transient error fetching workspace for job %s: %s", job_id, exc)
-                fallback = build_result_submission(
-                    idempotency_key=idempotency_key,
-                    fencing_token=fencing_token,
-                    raw_result={
-                        "status": "workspace_fetch_transient",
-                        "exit_code": -1,
-                        "error_code": "WORKSPACE_FETCH_TRANSIENT",
-                        "stderr": str(exc)[:1000],
-                    },
-                )
-                store.save_pending_result(job_id, fallback)
-                rec = store.get_job(job_id)
-                if rec is not None:
-                    await upload_pending_result(client, cfg, headers, store, rec)
-                return
-
-            with SandboxWorkspace() as ws:
-                await asyncio.to_thread(ws.prepare_files, workspace_files)
-                raw_result = await asyncio.to_thread(
-                    run_docker_job,
-                    job_type,
-                    ws,
-                    cfg.job_timeout_seconds,
-                    job_id,
-                )
-
-            submission = build_result_submission(
-                idempotency_key=idempotency_key,
-                fencing_token=fencing_token,
-                raw_result=raw_result,
+            workspace_files, workspace_truncated = await fetch_job_workspace(
+                client, cfg, headers, job_id, fencing_token
             )
-            # Persist result locally BEFORE uploading (Scenario 3 backend-down durability).
-            store.save_pending_result(job_id, submission)
-            rec = store.get_job(job_id)
-            if rec is not None:
-                await upload_pending_result(client, cfg, headers, store, rec)
-        except Exception as exc:
-            logger.exception("Unhandled error executing job %s", job_id)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            logger.warning("Transient error fetching workspace for job %s: %s", job_id, exc)
             fallback = build_result_submission(
                 idempotency_key=idempotency_key,
                 fencing_token=fencing_token,
                 raw_result={
-                    "status": "failed",
+                    "status": "workspace_fetch_transient",
                     "exit_code": -1,
-                    "error_code": "RUNNER_EXECUTION_ERROR",
+                    "error_code": "WORKSPACE_FETCH_TRANSIENT",
                     "stderr": str(exc)[:1000],
                 },
             )
@@ -414,21 +392,82 @@ async def _execute_claimed_job(
             rec = store.get_job(job_id)
             if rec is not None:
                 await upload_pending_result(client, cfg, headers, store, rec)
-        finally:
-            active_ids.discard(job_id)
+            return True
+
+        if callable(log_cb):
+            await log_cb(run_id, job_id, f"[docker] Starting {job_type}...", "system")
+
+        with SandboxWorkspace() as ws:
+            await asyncio.to_thread(ws.prepare_files, workspace_files)
+            raw_result = await asyncio.to_thread(
+                run_docker_job,
+                job_type,
+                ws,
+                cfg.job_timeout_seconds,
+                job_id,
+            )
+
+        if callable(log_cb):
+            status_lbl = raw_result.get("status", "unknown")
+            ec_lbl = raw_result.get("exit_code")
+            await log_cb(run_id, job_id, f"[docker] {job_type} -> {status_lbl} (exit_code={ec_lbl})", "system")
+            out_txt = str(raw_result.get("stdout") or "").strip()
+            if out_txt:
+                await log_cb(run_id, job_id, out_txt[:1000], "stdout")
+            err_txt = str(raw_result.get("stderr") or "").strip()
+            if err_txt:
+                await log_cb(run_id, job_id, err_txt[:1000], "stderr")
+
+        if workspace_truncated:
+            raw_result["workspace_truncated"] = True
+
+        submission = build_result_submission(
+            idempotency_key=idempotency_key,
+            fencing_token=fencing_token,
+            raw_result=raw_result,
+        )
+        # Persist result locally BEFORE uploading (Scenario 3 backend-down durability).
+        store.save_pending_result(job_id, submission)
+        rec = store.get_job(job_id)
+        if rec is not None:
+            await upload_pending_result(client, cfg, headers, store, rec)
+    except Exception as exc:
+        logger.exception("Unhandled error executing job %s", job_id)
+        fallback = build_result_submission(
+            idempotency_key=idempotency_key,
+            fencing_token=fencing_token,
+            raw_result={
+                "status": "failed",
+                "exit_code": -1,
+                "error_code": "RUNNER_EXECUTION_ERROR",
+                "stderr": str(exc)[:1000],
+            },
+        )
+        store.save_pending_result(job_id, fallback)
+        rec = store.get_job(job_id)
+        if rec is not None:
+            await upload_pending_result(client, cfg, headers, store, rec)
+    finally:
+        active_ids.discard(job_id)
+    return True
 
 
 async def _flush_outbox(
     cfg: RunnerSettings,
     headers: dict[str, str],
     store: RunnerStateStore,
+    client: httpx.AsyncClient | None = None,
 ) -> None:
     pending = store.list_pending_uploads()
     if not pending:
         return
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    if client is not None:
         for rec in pending:
             await upload_pending_result(client, cfg, headers, store, rec)
+        return
+    async with httpx.AsyncClient(timeout=20.0) as temp_client:
+        for rec in pending:
+            await upload_pending_result(temp_client, cfg, headers, store, rec)
 
 
 async def _handle_sync_ack(
@@ -439,6 +478,7 @@ async def _handle_sync_ack(
     active_ids: set[str],
     reattach_candidates: list[LocalJobRecord],
     running_tasks: set[asyncio.Task[None]],
+    client: httpx.AsyncClient | None = None,
 ) -> None:
     """Act on backend reconciliation directives."""
     raw_decisions = ack.get("decisions")
@@ -466,11 +506,11 @@ async def _handle_sync_ack(
             logger.info("Reconciliation marked job %s as dropped (action=%s).", job_id, action)
         elif action == "keep" and job_id in candidate_map:
             rec = candidate_map[job_id]
-            task = asyncio.create_task(_recover_existing_job(cfg, headers, store, active_ids, rec))
+            task = asyncio.create_task(_recover_existing_job(cfg, headers, store, active_ids, rec, client=client))
             running_tasks.add(task)
             task.add_done_callback(running_tasks.discard)
 
-    await _flush_outbox(cfg, headers, store)
+    await _flush_outbox(cfg, headers, store, client=client)
 
 
 async def run_forever() -> None:
@@ -489,108 +529,139 @@ async def run_forever() -> None:
     running_tasks: set[asyncio.Task[None]] = set()
     claim_lock = asyncio.Lock()
 
-    async def _claim_serialized() -> None:
-        async with claim_lock:
-            await _execute_claimed_job(cfg, headers, store, active_ids)
-
     try:
-        while True:
-            try:
-                async with websockets.connect(cfg.backend_ws_url, additional_headers=headers) as ws:
-                    attempt = 0
-                    sync_payload, reattach_candidates = await build_sync_payload(cfg, store, active_ids)
-                    await ws.send(json.dumps(sync_payload))
+        async with httpx.AsyncClient(timeout=20.0) as shared_client:
+            active_ws_ref: list[Any] = [None]
 
-                    async def _heartbeat() -> None:
-                        while True:
-                            await asyncio.sleep(cfg.heartbeat_interval_seconds)
-                            ok = await asyncio.to_thread(is_docker_healthy)
-                            await ws.send(
-                                json.dumps(
-                                    {
-                                        "type": "runner.heartbeat",
-                                        "runner_id": cfg.runner_id,
-                                        "docker_healthy": ok,
-                                        "active_job_ids": sorted(active_ids),
-                                    }
-                                )
-                            )
-                            # Periodically retry any outbox results saved while backend was down.
-                            await _flush_outbox(cfg, headers, store)
-
-                    async def _listen(candidates: list[LocalJobRecord] = reattach_candidates) -> None:
-                        async for raw in ws:
-                            try:
-                                msg = json.loads(raw)
-                            except (ValueError, TypeError):
-                                logger.warning("Ignoring malformed WebSocket frame from backend.")
-                                continue
-                            if not isinstance(msg, dict):
-                                logger.warning("Ignoring non-object WebSocket frame from backend.")
-                                continue
-                            mtype = msg.get("type")
-                            if mtype == "runner.sync_ack":
-                                await _handle_sync_ack(
-                                    msg,
-                                    cfg,
-                                    headers,
-                                    store,
-                                    active_ids,
-                                    candidates,
-                                    running_tasks,
-                                )
-                            elif mtype == "job.cancel":
-                                raw_job_ids = msg.get("job_ids")
-                                if isinstance(raw_job_ids, list):
-                                    for raw_jid in raw_job_ids:
-                                        jid = str(raw_jid).strip()
-                                        if not _SAFE_JOB_ID_RE.match(jid):
-                                            continue
-                                        rec = store.get_job(jid)
-                                        c_name = rec.container_name if rec is not None and rec.container_name else None
-                                        if c_name is None:
-                                            try:
-                                                c_name = _safe_container_name(jid)
-                                            except ValueError:
-                                                c_name = None
-                                        store.mark_dropped(jid)
-                                        if c_name is not None:
-                                            await asyncio.to_thread(_stop_and_kill_container, c_name)
-                                            await asyncio.to_thread(_remove_container, c_name)
-                                        logger.info("Cancelled running job %s on backend request.", jid)
-                            elif mtype == "job.available":
-                                task = asyncio.create_task(_claim_serialized())
-                                running_tasks.add(task)
-
-                                def _on_task_done(done_task: asyncio.Task[None]) -> None:
-                                    running_tasks.discard(done_task)
-                                    if not done_task.cancelled() and done_task.exception() is not None:
-                                        logger.error("Background claim task failed: %s", done_task.exception())
-
-                                task.add_done_callback(_on_task_done)
-
-                    hb_task = asyncio.create_task(_heartbeat())
-                    listen_task = asyncio.create_task(_listen())
-                    try:
-                        _, pending = await asyncio.wait(
-                            {hb_task, listen_task},
-                            return_when=asyncio.FIRST_COMPLETED,
+            async def _send_job_log(run_id: str, job_id: str, text: str, stream: str = "stdout") -> None:
+                cur_ws = active_ws_ref[0]
+                if cur_ws is None:
+                    return
+                try:
+                    await cur_ws.send(
+                        json.dumps(
+                            {
+                                "type": "job.log",
+                                "run_id": run_id,
+                                "job_id": job_id,
+                                "stream": stream,
+                                "line": text,
+                                "message": text,
+                            }
                         )
-                        for p in pending:
-                            p.cancel()
-                        await asyncio.gather(*pending, return_exceptions=True)
-                    finally:
-                        for t in (hb_task, listen_task):
-                            if not t.done():
-                                t.cancel()
-            except Exception as exc:  # noqa: BLE001
-                # NOTE: Intentionally do NOT cancel running_tasks here (Scenario 3).
-                # Active Docker executions continue and save results to local SQLite.
-                jitter = 0.2 + (secrets.randbelow(1300) / 1000.0)
-                delay = min(30.0, 2.0 * (2 ** min(attempt, 4))) + jitter
-                attempt += 1
-                logger.warning("Disconnected (%s); reconnecting in %.1fs", type(exc).__name__, delay)
-                await asyncio.sleep(delay)
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("Dropped live job.log frame for job %s (socket closed).", job_id)
+
+            async def _claim_serialized() -> None:
+                async with claim_lock:
+                    while await _execute_claimed_job(
+                        cfg, headers, store, active_ids, client=shared_client, log_cb=_send_job_log
+                    ):
+                        pass
+
+            while True:
+                try:
+                    async with websockets.connect(cfg.backend_ws_url, additional_headers=headers) as ws:
+                        active_ws_ref[0] = ws
+                        attempt = 0
+                        sync_payload, reattach_candidates = await build_sync_payload(cfg, store, active_ids)
+                        await ws.send(json.dumps(sync_payload))
+
+                        async def _heartbeat() -> None:
+                            while True:
+                                await asyncio.sleep(cfg.heartbeat_interval_seconds)
+                                ok = await asyncio.to_thread(is_docker_healthy)
+                                await ws.send(
+                                    json.dumps(
+                                        {
+                                            "type": "runner.heartbeat",
+                                            "runner_id": cfg.runner_id,
+                                            "docker_healthy": ok,
+                                            "active_job_ids": sorted(active_ids),
+                                        }
+                                    )
+                                )
+                                # Periodically retry any outbox results saved while backend was down.
+                                await _flush_outbox(cfg, headers, store, client=shared_client)
+
+                        async def _listen(candidates: list[LocalJobRecord] = reattach_candidates) -> None:
+                            async for raw in ws:
+                                try:
+                                    msg = json.loads(raw)
+                                except (ValueError, TypeError):
+                                    logger.warning("Ignoring malformed WebSocket frame from backend.")
+                                    continue
+                                if not isinstance(msg, dict):
+                                    logger.warning("Ignoring non-object WebSocket frame from backend.")
+                                    continue
+                                mtype = msg.get("type")
+                                if mtype == "runner.sync_ack":
+                                    await _handle_sync_ack(
+                                        msg,
+                                        cfg,
+                                        headers,
+                                        store,
+                                        active_ids,
+                                        candidates,
+                                        running_tasks,
+                                        client=shared_client,
+                                    )
+                                    task = asyncio.create_task(_claim_serialized())
+                                    running_tasks.add(task)
+                                    task.add_done_callback(running_tasks.discard)
+                                elif mtype == "job.cancel":
+                                    raw_job_ids = msg.get("job_ids")
+                                    if isinstance(raw_job_ids, list):
+                                        for raw_jid in raw_job_ids:
+                                            jid = str(raw_jid).strip()
+                                            if not _SAFE_JOB_ID_RE.match(jid):
+                                                continue
+                                            rec = store.get_job(jid)
+                                            c_name = rec.container_name if rec is not None and rec.container_name else None
+                                            if c_name is None:
+                                                try:
+                                                    c_name = _safe_container_name(jid)
+                                                except ValueError:
+                                                    c_name = None
+                                            store.mark_dropped(jid)
+                                            if c_name is not None:
+                                                await asyncio.to_thread(_stop_and_kill_container, c_name)
+                                                await asyncio.to_thread(_remove_container, c_name)
+                                            logger.info("Cancelled running job %s on backend request.", jid)
+                                elif mtype == "job.available":
+                                    task = asyncio.create_task(_claim_serialized())
+                                    running_tasks.add(task)
+
+                                    def _on_task_done(done_task: asyncio.Task[None]) -> None:
+                                        running_tasks.discard(done_task)
+                                        if not done_task.cancelled() and done_task.exception() is not None:
+                                            logger.error("Background claim task failed: %s", done_task.exception())
+
+                                    task.add_done_callback(_on_task_done)
+
+                        hb_task = asyncio.create_task(_heartbeat())
+                        listen_task = asyncio.create_task(_listen())
+                        try:
+                            _, pending = await asyncio.wait(
+                                {hb_task, listen_task},
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                            for p in pending:
+                                p.cancel()
+                            await asyncio.gather(*pending, return_exceptions=True)
+                        finally:
+                            for t in (hb_task, listen_task):
+                                if not t.done():
+                                    t.cancel()
+                except Exception as exc:  # noqa: BLE001
+                    # NOTE: Intentionally do NOT cancel running_tasks here (Scenario 3).
+                    # Active Docker executions continue and save results to local SQLite.
+                    jitter = 0.2 + (secrets.randbelow(1300) / 1000.0)
+                    delay = min(30.0, 2.0 * (2 ** min(attempt, 4))) + jitter
+                    attempt += 1
+                    logger.warning("Disconnected (%s); reconnecting in %.1fs", type(exc).__name__, delay)
+                    await asyncio.sleep(delay)
     finally:
         store.close()
 

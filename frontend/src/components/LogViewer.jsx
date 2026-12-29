@@ -29,7 +29,7 @@ export default function LogViewer({ logs = [], wsConnected = false, truncatedCou
               key={entry._seq ?? idx}
               style={{ color: entry.stream === "stderr" ? "#fecaca" : "var(--text)" }}
             >
-              {entry.chunk}
+              {entry.chunk ?? entry.line ?? entry.message}
             </div>
           ))
         )}

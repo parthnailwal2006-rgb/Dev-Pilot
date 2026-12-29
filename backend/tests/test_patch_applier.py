@@ -105,6 +105,21 @@ def test_apply_rejects_context_and_deletion_mismatch() -> None:
     assert exc_info2.value.code == "PATCH_APPLY_FAILED"
 
 
+def test_apply_realigns_only_unique_verbatim_hunk_match() -> None:
+    original = "h1\nh2\nh3\nh4\nold_val = 1\nh6\n"
+    drifted = "--- a/x.py\n+++ b/x.py\n@@ -2,3 +2,3 @@\n h4\n-old_val = 1\n+old_val = 2\n h6\n"
+    patch = patch_applier.parse_unified_diff(drifted)[0]
+    assert patch_applier.apply_file_patch(original, patch) == "h1\nh2\nh3\nh4\nold_val = 2\nh6\n"
+
+    # Ambiguous duplicate block MUST fail closed
+    dup_original = "x = 1\ny = 2\nx = 1\ny = 2\n"
+    ambiguous = "--- a/x.py\n+++ b/x.py\n@@ -2,1 +2,1 @@\n-x = 1\n+x = 9\n"
+    amb_patch = patch_applier.parse_unified_diff(ambiguous)[0]
+    with pytest.raises(AppError) as exc_info:
+        patch_applier.apply_file_patch(dup_original, amb_patch)
+    assert exc_info.value.code == "PATCH_APPLY_FAILED"
+
+
 @pytest.mark.asyncio
 async def test_build_files_rejects_missing_or_stale_commit_sha(monkeypatch: pytest.MonkeyPatch) -> None:
     diff = "--- a/x.py\n+++ b/x.py\n@@ -1,1 +1,1 @@\n-a\n+b\n"

@@ -1,24 +1,32 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Play } from "lucide-react";
 import toast from "react-hot-toast";
 import Layout from "../components/Layout";
 import RepoSelector from "../components/RepoSelector";
-import { apiRequest } from "../api/httpClient";
+import { apiRequest, isSafeHttpUrl } from "../api/httpClient";
 
 const EXAMPLE_PROMPT =
   "Analyze the authentication module for potential bugs and security vulnerabilities, suggest improvements, write unit tests, run them, and prepare a pull request.";
 
 export default function NewRunPage() {
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const urlRepoId = searchParams.get("repoId") || "";
   const [repos, setRepos] = useState([]);
-  const [repoId, setRepoId] = useState(searchParams.get("repoId") || "");
+  const [repoId, setRepoId] = useState(urlRepoId);
+  const [prevUrlRepoId, setPrevUrlRepoId] = useState(urlRepoId);
   const [prompt, setPrompt] = useState("");
-  const [includeDocs, setIncludeDocs] = useState(false);
   const [runConcolic, setRunConcolic] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const navigate = useNavigate();
+  const lastPrUrl = location.state?.lastPrUrl;
+
+  if (urlRepoId !== prevUrlRepoId) {
+    setPrevUrlRepoId(urlRepoId);
+    if (urlRepoId) setRepoId(urlRepoId);
+  }
 
   useEffect(() => {
     let active = true;
@@ -61,7 +69,7 @@ export default function NewRunPage() {
         body: JSON.stringify({
           repo_id: repoId,
           prompt: prompt.trim(),
-          include_docs: includeDocs,
+          include_docs: false,
           run_concolic: runConcolic,
         }),
       });
@@ -90,6 +98,22 @@ export default function NewRunPage() {
         </div>
 
         <form className="card stack" onSubmit={handleSubmit}>
+          {lastPrUrl && isSafeHttpUrl(lastPrUrl) && (
+            <div
+              className="row space-between"
+              style={{
+                padding: "10px 12px",
+                borderRadius: 8,
+                border: "1px solid #10b981",
+                background: "rgba(16, 185, 129, 0.12)",
+              }}
+            >
+              <span>Previous task completed! Your Pull Request is ready.</span>
+              <a href={lastPrUrl} target="_blank" rel="noopener noreferrer">
+                <strong>Open Pull Request</strong>
+              </a>
+            </div>
+          )}
           {error && <div role="alert" className="alert-error">{error}</div>}
 
           <RepoSelector repos={repos} value={repoId} onChange={setRepoId} disabled={submitting} />
@@ -131,15 +155,9 @@ export default function NewRunPage() {
                 Run Python concolic testing (CrossHair, capped at <strong>&le; 10 AST branches</strong> per function)
               </span>
             </label>
-            <label className="row" style={{ cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={includeDocs}
-                onChange={(e) => setIncludeDocs(e.target.checked)}
-                disabled={submitting}
-              />
-              <span>Include Documentation Agent updates (README / docs)</span>
-            </label>
+            <p className="muted" style={{ margin: 0, fontSize: "0.9rem" }}>
+              After analysis, DevPilot will pause for your approval before generating documentation updates or creating a Pull Request.
+            </p>
           </div>
 
           <div className="row">

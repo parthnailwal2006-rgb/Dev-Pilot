@@ -1,12 +1,13 @@
 import { Link, useNavigate } from "react-router-dom";
-import { LogOut, ShieldCheck } from "lucide-react";
+import { AlertTriangle, LogOut, RefreshCw, ShieldCheck } from "lucide-react";
 import toast from "react-hot-toast";
+import { getLoginUrl } from "../api/httpClient";
 import { useAuth } from "../context/AuthContext";
 import { useRunnerStatus } from "../context/RunnerStatusContext";
 import RunnerStatusBadge from "./RunnerStatusBadge";
 
 export default function Layout({ runnerStatus: propStatus, children }) {
-  const { user, logout } = useAuth();
+  const { user, logout, githubAuthExpired } = useAuth();
   const { runnerStatus: liveStatus } = useRunnerStatus();
   const effectiveStatus = propStatus ?? liveStatus;
   const navigate = useNavigate();
@@ -45,7 +46,28 @@ export default function Layout({ runnerStatus: propStatus, children }) {
           </button>
         </div>
       </header>
-      <main className="container">{children}</main>
+      <main className="container">
+        {githubAuthExpired && (
+          <div
+            role="alert"
+            className="alert-error space-between"
+            style={{ marginBottom: 16, gap: 12, flexWrap: "wrap", alignItems: "center" }}
+          >
+            <span className="row" style={{ gap: 8 }}>
+              <AlertTriangle size={18} />
+              <span>
+                Your GitHub token has expired or been revoked. You can still view past runs,
+                but reconnect GitHub to load repositories or start new tasks.
+              </span>
+            </span>
+            <a href={getLoginUrl()} className="btn btn-primary" style={{ textDecoration: "none" }}>
+              <RefreshCw size={15} />
+              Reconnect GitHub
+            </a>
+          </div>
+        )}
+        {children}
+      </main>
     </div>
   );
 }

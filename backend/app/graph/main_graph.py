@@ -28,24 +28,40 @@ from app.mcp.patch_applier import build_files_to_commit_from_diff
 
 
 def _combined_diff(state: DevPilotState) -> str:
-    return ((state.get("proposed_patch_diff") or "") + "\n" + (state.get("doc_patch_diff") or "")).strip()
+    parts = [
+        p.strip("\r\n")
+        for p in (state.get("proposed_patch_diff") or "", state.get("doc_patch_diff") or "")
+        if p and p.strip()
+    ]
+    return "\n".join(parts)
 
 
 async def confirm_pr_node(state: DevPilotState) -> dict[str, Any]:
-    """Pause 1 (only when include_docs=True): ask if user wants a PR BEFORE drafting README/docs."""
+    """Pause 1: ask if user wants docs + a PR BEFORE running documentation_node."""
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            "UPDATE runs SET status = 'awaiting_doc_consent', updated_at = NOW() WHERE id = %s AND status <> 'cancelled' RETURNING id;",
-            (state["run_id"],),
+            """
+            UPDATE runs
+            SET status = 'awaiting_doc_consent', updated_at = NOW()
+            WHERE id = %s
+              AND status <> 'cancelled'
+              AND NOT EXISTS (SELECT 1 FROM approvals WHERE run_id = %s)
+            RETURNING id;
+            """,
+            (state["run_id"], state["run_id"]),
         )
-        if await cur.fetchone() is None:
-            return {"cancelled": True, "doc_pr_consent": "rejected"}
+        row = await cur.fetchone()
+        if row is None:
+            await cur.execute("SELECT status FROM runs WHERE id = %s;", (state["run_id"],))
+            st_row = await cur.fetchone()
+            if st_row is not None and st_row[0] == "cancelled":
+                return {"cancelled": True, "doc_pr_consent": "rejected"}
 
     decision = interrupt(
         {
             "stage": "confirm_pr",
             "run_id": state["run_id"],
-            "message": "Report and code fix are ready. Do you want to generate docs and prepare a PR?",
+            "message": "Analysis and code fixes are ready. Do you want to generate docs and prepare a PR?",
         }
     )
     wants_pr = isinstance(decision, dict) and decision.get("decision") == "approve"
@@ -59,6 +75,39 @@ async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
         return {"pr_approval_status": "not_requested"}
 
     run_id = state["run_id"]
+    async with get_pool().connection() as conn, conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT status, proposed_branch, proposed_pr_title, approved_changeset_sha256
+            FROM approvals
+            WHERE run_id = %s;
+            """,
+            (run_id,),
+        )
+        existing_approval = await cur.fetchone()
+
+    # LangGraph re-executes the node from line 1 when resuming from interrupt().
+    # If the user already decided this approval in DB, jump straight to interrupt()
+    # to receive the resumed Command value without replacing the approved record.
+    if existing_approval is not None and existing_approval[0] in ("approved", "rejected", "consuming", "consumed"):
+        decision = interrupt(
+            {
+                "stage": "pr_approval",
+                "run_id": run_id,
+                "diffs": diff,
+                "base_commit_sha": str(state.get("commit_sha") or "").strip(),
+                "proposed_branch": existing_approval[1],
+                "proposed_pr_title": existing_approval[2],
+                "changeset_sha256": existing_approval[3],
+            }
+        )
+        approved = (
+            isinstance(decision, dict)
+            and decision.get("decision") == "approve"
+            and decision.get("stage", "pr_approval") == "pr_approval"
+        )
+        return {"pr_approval_status": "approved" if approved else "rejected"}
+
     async with get_pool().connection() as conn, conn.cursor() as cur:
         await cur.execute(
             """
@@ -138,7 +187,11 @@ async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
             "changeset_sha256": approval_meta["changeset_sha256"],
         }
     )
-    approved = isinstance(decision, dict) and decision.get("decision") == "approve"
+    approved = (
+        isinstance(decision, dict)
+        and decision.get("decision") == "approve"
+        and decision.get("stage", "pr_approval") == "pr_approval"
+    )
     return {"pr_approval_status": "approved" if approved else "rejected"}
 
 
@@ -254,6 +307,13 @@ async def create_pr_node(state: DevPilotState) -> dict[str, Any]:
     return {"pr_url": pr_url}
 
 
+def _route_after_static_scan(state: DevPilotState) -> list[str] | str:
+    """Stop immediately if the run was cancelled during static_scan_job to avoid burning LLM calls."""
+    if state.get("cancelled"):
+        return END
+    return ["bug_detection_node", "code_review_node"]
+
+
 def _route_after_tests(state: DevPilotState) -> str:
     """Self-healing loop: retry fix_generator only on real executed test failures up to MAX_TESTING_ITERS."""
     if state.get("cancelled"):
@@ -276,8 +336,8 @@ def _route_approval(state: DevPilotState) -> str:
     has_patch = bool((state.get("proposed_patch_diff") or "").strip())
     if not has_patch:
         return END
-    # 2-step flow: if docs were requested, ask BEFORE running documentation_node so we don't waste an LLM call
-    return "confirm_pr" if state.get("include_docs") else "human_approval"
+    # Always ask in HITL (Step 1: confirm_pr) before drafting docs or opening a PR.
+    return "confirm_pr"
 
 
 def _route_after_confirm_pr(state: DevPilotState) -> str:
@@ -307,9 +367,13 @@ def build_main_graph(checkpointer=None, store=None):
     builder.add_edge("plan_task", "codebase_node")
     # Run deterministic static analysis BEFORE parallel LLM review/bug detection (architecture.md)
     builder.add_edge("codebase_node", "static_scan_job")
-    # Parallel fan-out sharing retrieved context + static scan findings (no duplicate RAG calls)
-    builder.add_edge("static_scan_job", "bug_detection_node")
-    builder.add_edge("static_scan_job", "code_review_node")
+    # Parallel fan-out sharing retrieved context + static scan findings (no duplicate RAG calls);
+    # short-circuit directly to END if cancelled during static_scan_job.
+    builder.add_conditional_edges(
+        "static_scan_job",
+        _route_after_static_scan,
+        ["bug_detection_node", "code_review_node", END],
+    )
     builder.add_edge("bug_detection_node", "fix_generator_node")
     builder.add_edge("code_review_node", "fix_generator_node")
     builder.add_edge("fix_generator_node", "testing_subgraph")

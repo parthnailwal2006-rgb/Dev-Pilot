@@ -49,7 +49,16 @@ class FindingItem(BaseModel):
     suggested_fix: str | None = None
 
 
+class FileEdit(BaseModel):
+    """Exact search-and-replace edit used to build deterministic unified diffs."""
+
+    file_path: str
+    old_code: str
+    new_code: str
+
+
 class PatchOutput(BaseModel):
     status: Literal["patch_generated", "no_changes", "generation_failed"] = "no_changes"
     unified_diff: str = ""
+    edits: list[FileEdit] = Field(default_factory=list)
     summary: str = ""

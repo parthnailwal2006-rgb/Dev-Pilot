@@ -42,9 +42,13 @@ def verify_payload(token: str, max_age: int = SESSION_MAX_AGE_SECONDS) -> dict:
 
 def verify_runner_bearer(authorization_header: str | None) -> bool:
     """Constant-time check for the Local Execution Agent bearer token (ADR-002)."""
+    if not settings.runner_auth_token or not settings.runner_auth_token.strip():
+        return False
     if not authorization_header or not authorization_header.startswith("Bearer "):
         return False
     provided = authorization_header.removeprefix("Bearer ").strip()
+    if not provided:
+        return False
     return hmac.compare_digest(
         provided.encode("utf-8"),
         settings.runner_auth_token.encode("utf-8"),
@@ -74,11 +78,22 @@ def get_current_session(
 
 
 def cookie_kwargs(max_age: int) -> dict:
+    is_prod = settings.app_env.lower() == "production"
     return {
         "httponly": True,
-        "secure": settings.app_env.lower() == "production",
-        "samesite": "lax",
+        "secure": is_prod,
+        "samesite": "none" if is_prod else "lax",
         "max_age": max_age,
+        "path": "/",
+    }
+
+
+def delete_cookie_kwargs() -> dict:
+    is_prod = settings.app_env.lower() == "production"
+    return {
+        "httponly": True,
+        "secure": is_prod,
+        "samesite": "none" if is_prod else "lax",
         "path": "/",
     }
 

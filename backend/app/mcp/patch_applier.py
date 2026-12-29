@@ -279,6 +279,24 @@ def apply_file_patch(original_content: str, patch: FilePatch) -> str:
             # the 1-based line AFTER which to insert (i.e. 0-based index == old_start).
             target_idx = hunk.old_start if hunk.old_count == 0 else hunk.old_start - 1
 
+        # If LLM hunk start line drifted, align ONLY when the exact verbatim
+        # old/context sequence occurs uniquely (exactly once) in orig_lines[cursor:].
+        if hunk.old_count > 0:
+            expected_old = [hl[1:] for hl in hunk.lines if hl[0] in {" ", "-"}]
+            at_header_matches = (
+                cursor <= target_idx
+                and target_idx + len(expected_old) <= len(orig_lines)
+                and orig_lines[target_idx : target_idx + len(expected_old)] == expected_old
+            )
+            if not at_header_matches and expected_old:
+                exact_matches = [
+                    pos
+                    for pos in range(cursor, len(orig_lines) - len(expected_old) + 1)
+                    if orig_lines[pos : pos + len(expected_old)] == expected_old
+                ]
+                if len(exact_matches) == 1:
+                    target_idx = exact_matches[0]
+
         if target_idx < cursor or target_idx > len(orig_lines):
             raise AppError(
                 "PATCH_APPLY_FAILED",

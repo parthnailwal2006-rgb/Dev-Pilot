@@ -18,14 +18,33 @@ from app.gateway.rate_limiter import rate_limiter
 from app.gateway.registry import ModelSpec, select_candidates
 
 logger = logging.getLogger("devpilot.gateway")
+EMBEDDING_DIMENSION = 768
 RETRY_DELAYS = (30.0, 60.0, 120.0, 240.0)
 _MAX_CACHED_CLIENTS = 32
 _client_cache: dict[tuple[str, str, float, str], Any] = {}
+_embedder_cache: dict[tuple[str, str], GoogleGenerativeAIEmbeddings] = {}
 
 
 def clear_client_cache() -> None:
-    """Clear cached LLM client objects (useful for tests or key rotation)."""
+    """Clear cached LLM and embedding client objects (useful for tests or key rotation)."""
     _client_cache.clear()
+    _embedder_cache.clear()
+
+
+def _build_embedder(model_name: str, api_key: str) -> GoogleGenerativeAIEmbeddings:
+    cache_key = (model_name, _key_fingerprint(api_key))
+    cached = _embedder_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    if len(_embedder_cache) >= _MAX_CACHED_CLIENTS:
+        oldest_key = next(iter(_embedder_cache))
+        _embedder_cache.pop(oldest_key, None)
+    embedder = GoogleGenerativeAIEmbeddings(
+        model=f"models/{model_name}",
+        google_api_key=SecretStr(api_key),
+    )
+    _embedder_cache[cache_key] = embedder
+    return embedder
 
 
 def _key_fingerprint(raw_key: str | None) -> str:
@@ -61,11 +80,13 @@ def _build_client(spec: ModelSpec, temperature: float = 0.0) -> Any:
         return cached
 
     client: Any
+    # Disable SDK-internal retry sleeps (max_retries=0) so DevPilot's fallback-first
+    # gateway switches immediately to the next healthy provider on 429/5xx.
     if spec.provider == "groq":
         api_key = SecretStr(settings.groq_api_key) if settings.groq_api_key else None
-        client = ChatGroq(model=spec.model_id, api_key=api_key, temperature=temperature)
+        client = ChatGroq(model=spec.model_id, api_key=api_key, temperature=temperature, max_retries=0)
     elif spec.provider == "nvidia":
-        client = ChatNVIDIA(model=spec.model_id, api_key=settings.nvidia_api_key, temperature=temperature)
+        client = ChatNVIDIA(model=spec.model_id, api_key=settings.nvidia_api_key, temperature=temperature, max_retries=0)
     elif spec.provider == "openrouter":
         try:
             from langchain_openai import ChatOpenAI  # type: ignore[import-not-found]
@@ -81,6 +102,7 @@ def _build_client(spec: ModelSpec, temperature: float = 0.0) -> Any:
             api_key=api_key,
             base_url="https://openrouter.ai/api/v1",
             temperature=temperature,
+            max_retries=0,
         )
     else:
         raise AppError("UNSUPPORTED_PROVIDER", f"Unsupported chat provider: {spec.provider}", 500)
@@ -100,6 +122,8 @@ def _extract_tokens(result: Any) -> int:
 
 
 def _classify_error(exc: Exception) -> tuple[str, float | None]:
+    if isinstance(exc, TimeoutError):
+        return "transient", None
     status_code = getattr(exc, "status_code", None)
     resp = getattr(exc, "response", None)
     if status_code is None and resp is not None:
@@ -176,7 +200,10 @@ async def invoke_chat(
                 continue
             try:
                 runnable = client.with_structured_output(schema) if schema is not None else client
-                result = await runnable.ainvoke(messages)
+                result = await asyncio.wait_for(
+                    runnable.ainvoke(messages),
+                    timeout=settings.llm_request_timeout_seconds,
+                )
                 await rate_limiter.record_usage(spec, tokens=_extract_tokens(result))
                 return result, {"provider": spec.provider, "model": spec.model_id, "retry_count": retry_idx}
             except Exception as exc:  # noqa: BLE001
@@ -285,10 +312,7 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
         model_rpm_limit=100,
         priority=100,
     )
-    embedder = GoogleGenerativeAIEmbeddings(
-        model=f"models/{model_name}",
-        google_api_key=SecretStr(settings.gemini_api_key),
-    )
+    embedder = _build_embedder(model_name, settings.gemini_api_key)
 
     last_error: Exception | None = None
     deadline = time.monotonic() + settings.llm_max_retry_seconds
@@ -297,7 +321,10 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
             raise AppError("EMBEDDING_QUOTA_EXHAUSTED", "Daily Gemini embedding quota exhausted.", 503)
         if await rate_limiter.can_attempt(spec):
             try:
-                vectors = await embedder.aembed_documents(texts)
+                vectors = await asyncio.wait_for(
+                    embedder.aembed_documents(texts, output_dimensionality=EMBEDDING_DIMENSION),
+                    timeout=settings.llm_request_timeout_seconds,
+                )
                 await rate_limiter.record_usage(spec, tokens=0)
                 return vectors
             except Exception as exc:

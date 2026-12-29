@@ -1,23 +1,23 @@
-# Graph Report - DevPilot  (2026-12-28)
+# Graph Report - DevPilot  (2026-12-29)
 
 ## Corpus Check
-- 127 files · ~73,908 words
+- 132 files · ~80,704 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 11 file(s) not represented in the graph (top: .mmd 6, .ini 2, (none) 1)
 
 ## Summary
-- 1531 nodes · 3746 edges · 89 communities (67 shown, 22 thin omitted)
-- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 241 edges (avg confidence: 0.88)
+- 1616 nodes · 4020 edges · 104 communities (77 shown, 27 thin omitted)
+- Extraction: 94% EXTRACTED · 6% INFERRED · 0% AMBIGUOUS · INFERRED: 253 edges (avg confidence: 0.88)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `4381a644`
+- Built from commit: `68ef6970`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
 - Layout
-- auth.py
+- security.py
 - logging
 - Frontend Packages & Tooling
 - 5. Docker Run (Allowlisted exec array, --network none, RO, 120s)
@@ -32,35 +32,35 @@
 - Core Documentation & Contracts
 - 001_init.sql
 - Runner WebSocket Auth Channel
-- github_write.py
-- errors.py
+- AppError
+- fix_generator.py
 - test_hardening_fixes.py
 - test_db.py
 - steps
-- pytest
+- test_executor.py
 - container_manager.py
 - LangGraph Orchestrator (StateGraph + Testing Subgraph + HITL)
 - Backend Dev & Test Tools
 - test_rag_indexer_retriever.py
-- test_decide_approval_confirm_pr_rejects_concurrent_duplicate
+- test_phase8_graph.py
 - Provider API Call (Gemini, Groq, NVIDIA)
 - Local Execution Agent (Python, Windows 11)
 - RunnerStateStore
-- runner/main.py
+- build_sync_payload
 - github_read.py
 - _FakeCursor
 - AppError
-- testing_subgraph.py
+- parse_unified_diff
 - App.jsx
 - test_execute_run_marks_whitespace_only_patch_completed
 - app/main.py
-- patch_applier.py
+- human_approval_node
 - apiRequest
 - Query Router (Symbol/path vs conceptual)
 - _ScopedBranchVisitor
-- typing
-- Settings
-- create_branch_commit_and_pr
+- internal.py
+- runner/main.py
+- test_github_write_guard.py
 - rules
 - get_pool
 - manager.py
@@ -71,40 +71,57 @@
 - build_result_submission
 - test_enqueue_and_poll_cancels_pending_jobs_when_runner_offline
 - generate_tests (pytest/hypothesis or vitest/jest)
-- branch_counter.py
+- backend/tests/test_full_audit_invariants.py
 - Phase 13: Security & Hardening Self-Audit
 - gateway.py
-- classify_python_file
-- ConnectionHub
+- json
 - backend/tests/test_audit_fixes.py
-- config.py
+- backend/tests/test_review_regressions.py
 - test_e2e_smoke.py
-- test_eval.py
-- _stream_graph_and_get_state
-- pool.py
+- pytest
+- errors.py
+- test_security_and_perf_fixes.py
+- runs.py
+- runner.py
 - langgraph_memory.py
 - SlidingWindowRateLimiter
 - phase1.test.jsx
-- conftest.py
+- _reset_gateway_client_cache
 - test_two_step_hitl_reject_confirm_pr_skips_documentation
-- tracing.py
+- chunker.py
+- chunk_source
 - react-hot-toast
 - run_eval.py
 - scripts
-- _validate_repo_file_path
+- typing
+- .prepare_files
 - executor.py
+- criticalFlows.test.jsx
+- local-runner/tests/test_full_audit_invariants.py
+- test_auth.py
+- run_forever
+- _FakeConn
+- asyncio
+- test_decide_approval_confirm_pr_rejects_concurrent_duplicate
+- ReviewReportPage.jsx
+- test_prune_old_checkpoints_cleans_blobs_and_writes
+- indexer.py
+- test_two_step_hitl_approve_runs_docs_then_pr_approval
+- test_completed_nonzero_exit_separates_status_from_passed
+- test_timeout_explicitly_stops_and_removes_container
+- vercel.json
 
 ## God Nodes (most connected - your core abstractions)
-1. `AppError` - 114 edges
-2. `get_pool()` - 60 edges
-3. `ModelSpec` - 32 edges
-4. `SandboxWorkspace` - 31 edges
-5. `RunnerStateStore` - 31 edges
-6. `invoke_chat()` - 29 edges
-7. `HierarchicalRateLimiter` - 26 edges
-8. `parse_unified_diff()` - 26 edges
-9. `run_docker_job()` - 25 edges
-10. `execute_container_lifecycle()` - 23 edges
+1. `AppError` - 121 edges
+2. `get_pool()` - 62 edges
+3. `ModelSpec` - 33 edges
+4. `parse_unified_diff()` - 32 edges
+5. `SandboxWorkspace` - 31 edges
+6. `RunnerStateStore` - 31 edges
+7. `invoke_chat()` - 30 edges
+8. `HierarchicalRateLimiter` - 27 edges
+9. `fix_generator_node()` - 25 edges
+10. `run_docker_job()` - 25 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `FastAPI + Uvicorn + Pydantic Dependencies` --implements--> `FastAPI Backend (Render)`  [INFERRED]
@@ -121,19 +138,19 @@
 ## Import Cycles
 - None detected.
 
-## Communities (89 total, 22 thin omitted)
+## Communities (104 total, 27 thin omitted)
 
 ### Community 0 - "Layout"
-Cohesion: 0.18
-Nodes (16): isSafeHttpUrl(), AgentTimeline(), StatusIcon(), STEPS, Layout(), LogViewer(), RunnerStatusBadge(), STATUS_META (+8 more)
+Cohesion: 0.19
+Nodes (14): isSafeHttpUrl(), AgentTimeline(), StatusIcon(), STEPS, Layout(), LogViewer(), RunnerStatusBadge(), STATUS_META (+6 more)
 
-### Community 1 - "auth.py"
-Cohesion: 0.14
-Nodes (10): auth_logout(), auth_me(), github_callback(), github_login(), cookie_kwargs(), sign_payload(), test_callback_allowlisted_user_success(), test_callback_forbidden_non_allowlisted_user() (+2 more)
+### Community 1 - "security.py"
+Cohesion: 0.15
+Nodes (10): auth_logout(), auth_me(), github_callback(), github_login(), _assert_allowlisted_session(), cookie_kwargs(), delete_cookie_kwargs(), encrypt_token() (+2 more)
 
 ### Community 2 - "logging"
-Cohesion: 0.15
-Nodes (13): configure_logging(), JsonFormatter, mask_secrets(), SecretMaskingFilter, test_mask_secrets_redacts_json_and_quoted_values_with_spaces(), _base_env_kwargs(), test_config_enforces_production_secret_lengths(), test_config_rejects_bad_database_scheme() (+5 more)
+Cohesion: 0.10
+Nodes (14): Settings, configure_logging(), JsonFormatter, mask_secrets(), SecretMaskingFilter, test_mask_secrets_redacts_json_and_quoted_values_with_spaces(), _base_env_kwargs(), test_config_enforces_production_secret_lengths() (+6 more)
 
 ### Community 3 - "Frontend Packages & Tooling"
 Cohesion: 0.10
@@ -148,8 +165,8 @@ Cohesion: 0.06
 Nodes (28): FastAPI + Uvicorn + Pydantic Dependencies, LangChain + LangGraph + Checkpoint Postgres + Providers + LangSmith, psycopg + pgvector Dependencies, tree-sitter AST Parser Dependencies, Frontend HTML Entrypoint (index.html), /src/main.jsx Entry Script, Atomic Job Claiming (FOR UPDATE SKIP LOCKED), Deterministic 10-Branch AST Gate for CrossHair (+20 more)
 
 ### Community 6 - "ModelSpec"
-Cohesion: 0.17
-Nodes (13): HierarchicalRateLimiter, ModelSpec, _make_fake_pool(), test_gateway_401_fails_fast_without_retry(), test_gateway_429_falls_back_to_nvidia_without_sleeping(), test_gateway_all_providers_429_exhausts_retry_budget_and_cools_down(), test_gateway_embed_texts_empty_and_success(), test_invoke_chat_fails_fast_when_all_candidates_daily_exhausted() (+5 more)
+Cohesion: 0.16
+Nodes (14): HierarchicalRateLimiter, ModelSpec, _make_fake_pool(), test_gateway_401_fails_fast_without_retry(), test_gateway_429_falls_back_to_nvidia_without_sleeping(), test_gateway_all_providers_429_exhausts_retry_budget_and_cools_down(), test_gateway_embed_texts_empty_and_success(), test_gateway_timeout_is_transient_and_falls_back() (+6 more)
 
 ### Community 7 - "DevPilot AI Project Memory & Progress"
 Cohesion: 0.39
@@ -164,8 +181,8 @@ Cohesion: 0.33
 Nodes (7): content_hash (SHA check in Neon), File Filtering (Skip binaries, node_modules, lockfiles), Gemini Embed (Via LLM Gateway), GitHub MCP (Read-only Adapter), Metadata Extract (symbol_name/type, imports, file_path), Neon PostgreSQL code_chunks Table (pgvector HNSW + tsvector GIN + B-Tree), tree-sitter AST (Python, JS/JSX, TS, SQL chunks)
 
 ### Community 10 - "main_graph.py"
-Cohesion: 0.17
-Nodes (13): documentation_node(), build_main_graph(), _combined_diff(), confirm_pr_node(), create_pr_node(), human_approval_node(), _route_after_approval(), _route_after_confirm_pr() (+5 more)
+Cohesion: 0.16
+Nodes (15): build_main_graph(), _combined_diff(), confirm_pr_node(), _route_after_approval(), _route_after_confirm_pr(), _route_after_static_scan(), _route_after_tests(), _route_approval() (+7 more)
 
 ### Community 12 - "GitHub OAuth Login Flow"
 Cohesion: 0.40
@@ -187,45 +204,45 @@ Nodes (17): approvals, code_chunks, execution_jobs, idx_chunks_embedding, idx_ch
 Cohesion: 0.67
 Nodes (3): Constant-Time Verify (hmac.compare_digest), Trusted Job Channel (runner.sync, heartbeat, job.log, job.result), Windows 11 Runner (WSS /ws/runner Bearer RUNNER_AUTH_TOKEN)
 
-### Community 17 - "github_write.py"
-Cohesion: 0.11
-Nodes (10): approve_run_changes(), _call_mcp_tool(), compute_changeset_digest(), create_or_replace_pending_approval(), _extract_mcp_payload(), _mcp_headers(), revoke_run_approval(), _validate_commit_paths() (+2 more)
+### Community 17 - "AppError"
+Cohesion: 0.12
+Nodes (12): parse_uuid(), AppError, approve_run_changes(), _call_mcp_tool(), create_or_replace_pending_approval(), _extract_mcp_payload(), revoke_run_approval(), _split_repo() (+4 more)
 
-### Community 18 - "errors.py"
-Cohesion: 0.06
-Nodes (44): bug_detection_node(), _format_static_findings(), _wrap_untrusted(), code_review_node(), _format_static_findings(), _wrap_untrusted(), pack_context_chunks(), _finding_priority() (+36 more)
+### Community 18 - "fix_generator.py"
+Cohesion: 0.07
+Nodes (34): _build_unified_diff_from_edits(), _compact_findings_for_prompt(), _finding_priority(), fix_generator_node(), _normalize_hunk_headers(), _wrap_untrusted(), FileEdit, FindingDraft (+26 more)
 
 ### Community 19 - "test_hardening_fixes.py"
 Cohesion: 0.13
 Nodes (6): _fake_pool_returning(), test_broadcast_ui_sends_concurrently_and_drops_dead_sockets(), test_gateway_retry_budget_caps_total_sleep(), test_job_result_body_rejects_oversized_result_json(), test_reconcile_orphaned_runs_updates_running_rows(), _conn_with_tx()
 
 ### Community 21 - "test_db.py"
-Cohesion: 0.12
-Nodes (7): test_acquire_thread_lock_serializes_same_thread(), worker(), test_init_pool_concurrency_creates_single_pool(), test_init_pool_does_not_retry_permanent_error(), test_init_pool_failure_resets_global_pool_and_closes(), test_langgraph_checkpointer_and_store_share_app_pool(), test_prune_old_checkpoints_cleans_blobs_and_writes()
+Cohesion: 0.14
+Nodes (7): init_pool(), _safe_close(), test_acquire_thread_lock_serializes_same_thread(), worker(), test_init_pool_concurrency_creates_single_pool(), test_init_pool_does_not_retry_permanent_error(), test_init_pool_failure_resets_global_pool_and_closes()
 
 ### Community 22 - "steps"
 Cohesion: 0.10
 Nodes (26): defaults, runs-on, steps, run, defaults, runs-on, steps, jobs (+18 more)
 
-### Community 23 - "pytest"
-Cohesion: 0.06
-Nodes (26): _load_trusted_image(), run_docker_job(), SandboxWorkspace, _make_complex_python_source(), test_bounded_stream_caps_output_and_flags_truncation(), test_completed_nonzero_exit_separates_status_from_passed(), test_create_timeout_attempts_container_cleanup(), test_docker_unavailable_returns_structured_error() (+18 more)
+### Community 23 - "test_executor.py"
+Cohesion: 0.13
+Nodes (13): ContainerResult, _load_trusted_image(), run_docker_job(), _make_complex_python_source(), test_create_timeout_attempts_container_cleanup(), test_invalid_timeout_rejected(), test_load_trusted_image_rejects_non_dict_and_flag_like_values(), test_load_trusted_image_requires_pinned_file_in_production() (+5 more)
 
 ### Community 25 - "container_manager.py"
 Cohesion: 0.10
-Nodes (20): check_docker_available(), execute_container_lifecycle(), inspect_container_state(), _is_daemon_unavailable(), _is_daemon_unavailable_error(), _is_image_missing_error(), _parse_exit_code(), _read_stream_bounded() (+12 more)
+Nodes (21): check_docker_available(), execute_container_lifecycle(), inspect_container_state(), _is_daemon_unavailable(), _is_daemon_unavailable_error(), _is_image_missing_error(), _parse_exit_code(), _read_stream_bounded() (+13 more)
 
 ### Community 27 - "LangGraph Orchestrator (StateGraph + Testing Subgraph + HITL)"
 Cohesion: 0.20
 Nodes (11): Query Input (From codebase_node or user prompt), AsyncPostgresSaver (LangGraph Checkpoints), AsyncPostgresStore (Long-Term Memory Namespaces), Centralized LLM Gateway (Token Buckets & Fallback), External Services (GitHub, Groq, NVIDIA, Gemini, LangSmith), FastAPI REST API (Render Cloud), GitHub MCP Adapter (Read-only & Write-gated), Hybrid RAG Service (tree-sitter + Exact SQL + RRF) (+3 more)
 
 ### Community 30 - "test_rag_indexer_retriever.py"
-Cohesion: 0.07
-Nodes (35): embed_texts(), chunk_source(), walk(), CodeChunk, _extract_symbol_name(), _hash(), _line_fallback(), _emit_chunk() (+27 more)
+Cohesion: 0.22
+Nodes (14): index_chunks(), validate_and_format_vector(), _make_chunk(), _mock_pool(), test_hybrid_search_falls_back_to_symbol_and_lexical_when_embedding_fails(), test_hybrid_search_handles_empty_embedding_list_gracefully(), test_hybrid_search_runs_symbol_lookup_when_query_is_blank(), test_hybrid_search_validation_and_deduplicated_rrf() (+6 more)
 
-### Community 31 - "test_decide_approval_confirm_pr_rejects_concurrent_duplicate"
+### Community 31 - "test_phase8_graph.py"
 Cohesion: 0.13
-Nodes (3): ApprovalDecisionRequest, test_approval_decision_request_validates_branch_and_title(), test_decide_approval_confirm_pr_rejects_concurrent_duplicate()
+Nodes (7): ApprovalDecisionRequest, compute_verification_status(), test_approval_decision_request_validates_branch_and_title(), test_cancelled_run_short_circuits_after_static_scan_and_in_agents(), test_compute_verification_status_distinguishes_all_outcomes(), test_route_after_tests_respects_max_iters_and_offline_and_timeout(), test_run_testing_cycle_propagates_cancelled_flag()
 
 ### Community 32 - "Provider API Call (Gemini, Groq, NVIDIA)"
 Cohesion: 0.22
@@ -236,179 +253,219 @@ Cohesion: 0.40
 Nodes (5): Docker Desktop Sandbox (Isolated Untrusted Execution), Local Execution Agent (Python, Windows 11), Owner Browser (Allowlisted GitHub OAuth), React 18 + Vite 6 SPA (Vercel), WebSocket Hub (In-Memory: /ws/ui & /ws/runner)
 
 ### Community 34 - "RunnerStateStore"
-Cohesion: 0.14
-Nodes (12): _execute_claimed_job(), _flush_outbox(), _recover_existing_job(), RunnerSettings, upload_pending_result(), RunnerStateStore, test_state_store_equal_fencing_token_does_not_overwrite_uploaded(), test_state_store_prevents_late_result_overwriting_dropped_and_stale_restart() (+4 more)
+Cohesion: 0.18
+Nodes (7): RunnerStateStore, test_state_store_equal_fencing_token_does_not_overwrite_uploaded(), test_state_store_prevents_late_result_overwriting_dropped_and_stale_restart(), test_build_sync_payload_classifies_recovered_containers(), test_state_store_persists_across_restart(), test_upload_pending_result_keeps_outbox_when_backend_down(), test_state_store_clears_result_json_and_prunes_old_rows()
 
-### Community 36 - "runner/main.py"
-Cohesion: 0.11
-Nodes (10): build_sync_payload(), fetch_job_workspace(), _handle_sync_ack(), is_docker_healthy(), _parse_json_dict(), run_forever(), _claim_serialized(), _heartbeat() (+2 more)
+### Community 36 - "build_sync_payload"
+Cohesion: 0.22
+Nodes (4): build_sync_payload(), is_docker_healthy(), _heartbeat(), LocalJobRecord
 
 ### Community 37 - "github_read.py"
-Cohesion: 0.13
-Nodes (18): create_github_client(), get_repo_tree(), _github_get(), _GitHubRefObject, GitHubRefResponse, GitHubRepoItem, GitHubTreeEntry, GitHubTreeResponse (+10 more)
+Cohesion: 0.18
+Nodes (15): get_repo_archive_files(), get_repo_tree(), _github_get(), _GitHubRefObject, GitHubRefResponse, GitHubRepoItem, GitHubTreeEntry, GitHubTreeResponse (+7 more)
 
 ### Community 39 - "AppError"
-Cohesion: 0.13
-Nodes (7): claim_approved_run_for_write(), _FakeConn, _FakeCursor, _FakePool, test_claim_approved_run_detects_digest_mismatch(), test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(), test_internal_tools_hide_user_and_repo_ids_and_check_ownership()
+Cohesion: 0.16
+Nodes (3): _FakeConn, _FakeCursor, _FakePool
 
-### Community 40 - "testing_subgraph.py"
-Cohesion: 0.13
-Nodes (10): compute_patch_hash(), compute_verification_status(), _enqueue_and_poll_jobs(), _get_or_create_wake_event(), _is_run_cancelled(), run_testing_cycle(), static_scan_job_node(), test_compute_verification_status_distinguishes_all_outcomes() (+2 more)
+### Community 40 - "parse_unified_diff"
+Cohesion: 0.12
+Nodes (18): apply_file_patch(), FilePatch, _normalize_lines(), parse_unified_diff(), PatchHunk, _split_preserving_meta(), _strip_diff_prefix(), test_apply_file_patch_pure_insertion_after_line_n() (+10 more)
 
 ### Community 41 - "App.jsx"
-Cohesion: 0.22
-Nodes (13): getLoginUrl(), getWsBaseUrl(), App(), ProtectedRoute(), AuthContext, AuthProvider(), useAuth(), RunnerStatusContext (+5 more)
-
-### Community 42 - "test_execute_run_marks_whitespace_only_patch_completed"
-Cohesion: 0.10
-Nodes (5): _FakePool, test_create_pr_node_returns_existing_pr_url_idempotently(), test_execute_run_marks_whitespace_only_patch_completed(), test_resume_run_marks_failed_when_create_pr_returns_errors(), test_two_step_hitl_approve_runs_docs_then_pr_approval()
+Cohesion: 0.20
+Nodes (14): getLoginUrl(), getWsBaseUrl(), App(), ProtectedRoute(), AuthContext, AuthProvider(), useAuth(), RunnerStatusProvider() (+6 more)
 
 ### Community 43 - "app/main.py"
-Cohesion: 0.13
-Nodes (9): reconcile_orphaned_runs(), check_db_health(), close_pool(), health(), health_ready(), _is_trusted_http_origin(), lifespan(), _normalize_origin() (+1 more)
+Cohesion: 0.08
+Nodes (11): reconcile_orphaned_runs(), configure_langsmith_tracing(), check_db_health(), _extract_client_ip(), health(), health_ready(), _is_trusted_http_origin(), lifespan() (+3 more)
 
-### Community 44 - "patch_applier.py"
-Cohesion: 0.05
-Nodes (24): apply_file_patch(), _apply_with_client(), build_files_to_commit_from_diff(), FilePatch, _normalize_lines(), parse_unified_diff(), PatchHunk, _split_preserving_meta() (+16 more)
+### Community 44 - "human_approval_node"
+Cohesion: 0.07
+Nodes (9): create_pr_node(), human_approval_node(), _apply_with_client(), build_files_to_commit_from_diff(), test_build_files_pins_fetch_to_expected_commit_sha(), test_build_files_rejects_missing_or_stale_commit_sha(), test_create_pr_node_pushes_real_updated_files(), test_human_approval_does_not_fallback_to_mutable_last_indexed_sha() (+1 more)
 
 ### Community 45 - "apiRequest"
 Cohesion: 0.18
-Nodes (12): API_BASE, apiRequest(), formatErrorDetail(), DiffViewer(), INDEX_BADGE, RepoCard(), ApprovalPage(), submitDecision() (+4 more)
+Nodes (11): API_BASE, apiRequest(), formatErrorDetail(), INDEX_BADGE, RepoCard(), load(), handleSubmit(), ReposPage() (+3 more)
 
 ### Community 46 - "Query Router (Symbol/path vs conceptual)"
 Cohesion: 0.38
 Nodes (7): Context Build (Format chunks + file_path:start-end), Exact SQL Lookup (repo_id + symbol_name / file_path), Graph State (retrieved_chunk_ids + summary), pgvector HNSW Search (Cosine Similarity), Postgres FTS (GIN tsvector keyword match), Query Router (Symbol/path vs conceptual), RRF Fusion (Merge + deduplicate rank scores)
 
-### Community 48 - "typing"
-Cohesion: 0.21
-Nodes (5): codebase_node(), parse_uuid(), verify_repo_ownership(), build_internal_tools(), search_repo_code()
+### Community 48 - "internal.py"
+Cohesion: 0.24
+Nodes (10): plan_task_node(), verify_repo_ownership(), get_store(), lessons_namespace(), prefs_namespace(), repo_context_namespace(), build_internal_tools(), read_repo_memory() (+2 more)
 
-### Community 50 - "create_branch_commit_and_pr"
+### Community 49 - "runner/main.py"
 Cohesion: 0.17
-Nodes (9): create_branch_commit_and_pr(), _set_approval_status(), _split_repo(), _validate_required_tools(), test_create_branch_commit_and_pr_blocks_empty_commit(), test_create_branch_commit_and_pr_blocks_protected_branches(), test_create_branch_commit_and_pr_checks_approval_before_mcp_session(), test_github_write_rejects_unsafe_commit_paths() (+1 more)
+Nodes (9): _execute_claimed_job(), fetch_job_workspace(), _flush_outbox(), _handle_sync_ack(), _parse_json_dict(), _recover_existing_job(), RunnerSettings, upload_pending_result() (+1 more)
+
+### Community 50 - "test_github_write_guard.py"
+Cohesion: 0.13
+Nodes (13): claim_approved_run_for_write(), compute_changeset_digest(), create_branch_commit_and_pr(), _mcp_headers(), _set_approval_status(), test_claim_approved_run_detects_digest_mismatch(), test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(), test_compute_changeset_digest_is_canonical_and_tamper_sensitive() (+5 more)
 
 ### Community 51 - "rules"
 Cohesion: 0.17
 Nodes (12): pattern, pattern, pattern-either, pattern-not, rules, id, languages, message (+4 more)
 
 ### Community 52 - "get_pool"
-Cohesion: 0.25
-Nodes (14): cancel_run(), create_run(), decide_approval(), _execute_run(), get_approval(), get_report(), get_run(), list_runs() (+6 more)
+Cohesion: 0.26
+Nodes (10): runner_status(), cancel_run(), decide_approval(), get_approval(), get_report(), get_run(), list_runs(), get_current_session() (+2 more)
 
 ### Community 53 - "manager.py"
-Cohesion: 0.14
-Nodes (17): aggregate_report_node(), _classify_finding(), estimate_message_tokens(), _extract_message_text(), _format_untrusted_memory(), plan_task_node(), trim_conversation_history(), get_store() (+9 more)
+Cohesion: 0.16
+Nodes (11): aggregate_report_node(), _classify_finding(), estimate_message_tokens(), _extract_message_text(), _finding_dedup_key(), _format_untrusted_memory(), trim_conversation_history(), sanitize_memory_text() (+3 more)
 
 ### Community 54 - "classify_python_source"
-Cohesion: 0.23
-Nodes (11): classify_python_source(), test_branch_cap_boundary_10_eligible_11_skipped(), test_branch_cap_boundary_values(), test_branch_cap_property_based_hypothesis(), check_invariant(), test_match_case_and_comprehension_and_boolop_counted(), test_negative_cap_rejected(), test_nested_class_and_lambda_excluded_from_outer() (+3 more)
+Cohesion: 0.16
+Nodes (13): classify_python_file(), classify_python_source(), test_branch_cap_boundary_10_eligible_11_skipped(), test_branch_cap_boundary_values(), test_branch_cap_property_based_hypothesis(), check_invariant(), test_match_case_and_comprehension_and_boolop_counted(), test_negative_cap_rejected() (+5 more)
 
 ### Community 55 - "runner.py"
-Cohesion: 0.06
-Nodes (38): claim_job(), _compute_infra_retry_delay(), get_job_workspace(), _fetch_one(), _is_allowed_ws_origin(), JobResultBody, JobStartBody, mark_job_running() (+30 more)
+Cohesion: 0.09
+Nodes (22): claim_job(), _compute_infra_retry_delay(), JobResultBody, JobStartBody, mark_job_running(), reconcile_runner_sync(), RunnerSyncBody, submit_result() (+14 more)
 
 ### Community 56 - "AppError"
-Cohesion: 0.14
-Nodes (10): _get_github_token(), get_repos(), _run_indexing_job(), _fetch_and_chunk(), trigger_index(), AppError, _assert_allowlisted_session(), decrypt_token() (+2 more)
+Cohesion: 0.16
+Nodes (9): _load_base_files_for_state(), _get_github_token(), get_repos(), _run_indexing_job(), _fetch_and_chunk(), trigger_index(), get_job_workspace(), decrypt_token() (+1 more)
 
 ### Community 57 - "test_github_and_repos.py"
-Cohesion: 0.16
-Nodes (13): encrypt_token(), get_branch_head_sha(), get_file_content(), _auth_cookie(), _mock_response(), test_get_branch_head_sha_retries_transient_503_and_maps_401(), test_get_branch_head_sha_timeout_maps_to_504(), test_get_file_content_strict_utf8_and_encoding_check() (+5 more)
+Cohesion: 0.17
+Nodes (12): get_branch_head_sha(), get_file_content(), _auth_cookie(), _mock_response(), test_get_branch_head_sha_retries_transient_503_and_maps_401(), test_get_branch_head_sha_timeout_maps_to_504(), test_get_file_content_strict_utf8_and_encoding_check(), test_get_repo_tree_preserves_truncated_flag() (+4 more)
 
 ### Community 58 - "build_result_submission"
-Cohesion: 0.12
-Nodes (9): build_result_submission(), _serialized_byte_len(), _trim_result_json_to_budget(), _trim_text_to_drop_bytes(), test_result_mapper_rejects_bool_exit_code(), test_workspace_fetch_transient_maps_to_retryable_infra_error(), test_result_mapper_separates_completed_from_infra_errors(), test_result_mapper_trims_escaped_output_under_backend_cap() (+1 more)
+Cohesion: 0.11
+Nodes (10): build_result_submission(), _serialized_byte_len(), _trim_result_json_to_budget(), _trim_text_to_drop_bytes(), sweep_orphaned_sandboxes(), test_result_mapper_rejects_bool_exit_code(), test_workspace_fetch_transient_maps_to_retryable_infra_error(), test_result_mapper_separates_completed_from_infra_errors() (+2 more)
 
 ### Community 60 - "generate_tests (pytest/hypothesis or vitest/jest)"
 Cohesion: 0.33
 Nodes (7): bug_detection_node (Parallel), code_review_node (Parallel), codebase_node (Exact SQL + Hybrid RRF RAG), generate_tests (pytest/hypothesis or vitest/jest), plan_task (Manager), START (User prompt + repo_id), static_scan_job (Docker: ruff, mypy, bandit, eslint, semgrep)
+
+### Community 61 - "backend/tests/test_full_audit_invariants.py"
+Cohesion: 0.14
+Nodes (11): pack_context_chunks(), documentation_node(), _validate_repo_full_name(), test_compute_retrieval_metrics_rejects_non_positive_top_k(), test_finding_dedup_key_preserves_distinct_verified_failures(), test_interpret_completed_job_fails_closed_on_malformed_fields_with_passed_true(), test_mask_secrets_redacts_postgres_url_password(), test_new_file_patch_rejects_existing_path() (+3 more)
 
 ### Community 62 - "Phase 13: Security & Hardening Self-Audit"
 Cohesion: 0.22
 Nodes (8): 1. Static Analysis Summary, 2. Test Suite Verification, 3. Dependency Vulnerability Audits, 4. Secret & `.env` Hygiene, 5. Reviewed `#nosec` Annotations, 6. Phase 13 Completion Checklist, Backend `pip-audit` Findings (Deferred Major-Version Upgrades), Phase 13: Security & Hardening Self-Audit
 
 ### Community 63 - "gateway.py"
+Cohesion: 0.13
+Nodes (13): _build_client(), _build_embedder(), _classify_error(), clear_client_cache(), embed_texts(), _extract_tokens(), _get_provider_key(), invoke_chat() (+5 more)
+
+### Community 64 - "json"
 Cohesion: 0.18
-Nodes (9): _build_client(), _classify_error(), _extract_tokens(), _get_provider_key(), invoke_chat(), _jitter(), _key_fingerprint(), test_classify_error_does_not_match_tpd_or_rpd_substrings() (+1 more)
+Nodes (10): bug_detection_node(), _format_static_findings(), _wrap_untrusted(), code_review_node(), _format_static_findings(), _wrap_untrusted(), pack_context_batches(), FindingItem (+2 more)
 
-### Community 65 - "ConnectionHub"
-Cohesion: 0.20
-Nodes (3): ConnectionHub, test_hub_clear_runner_returns_false_for_stale_socket(), test_notify_runner_does_not_clear_replacement_socket()
-
-### Community 66 - "backend/tests/test_audit_fixes.py"
+### Community 65 - "backend/tests/test_audit_fixes.py"
 Cohesion: 0.11
-Nodes (11): _interpret_completed_job(), test_cookie_kwargs_production_case_insensitive(), test_devpilot_state_declares_gateway_meta(), test_gateway_excludes_non_retryable_and_surfaces_client_build_error(), test_gateway_falls_back_on_single_model_404_non_retryable(), test_get_file_content_allows_valid_empty_file(), test_interpret_completed_job_preserves_stdout_tail_when_stderr_present(), test_pack_context_chunks_accepts_structured_list_without_delimiter_split() (+3 more)
+Nodes (12): _parse_next_link(), ConnectionHub, test_cookie_kwargs_production_case_insensitive(), test_devpilot_state_declares_gateway_meta(), test_gateway_excludes_non_retryable_and_surfaces_client_build_error(), test_gateway_falls_back_on_single_model_404_non_retryable(), test_get_file_content_allows_valid_empty_file(), test_hub_clear_runner_returns_false_for_stale_socket() (+4 more)
 
-### Community 67 - "config.py"
-Cohesion: 0.18
-Nodes (3): build_chat_registry(), select_candidates(), test_build_chat_registry_and_select_candidates()
+### Community 66 - "backend/tests/test_review_regressions.py"
+Cohesion: 0.16
+Nodes (8): build_chat_registry(), select_candidates(), _interpret_completed_job(), test_interpret_completed_job_preserves_stdout_tail_when_stderr_present(), test_interpret_completed_job_handles_benign_skips_honestly(), test_build_chat_registry_and_select_candidates(), test_interpret_completed_job_separates_execution_from_test_outcome(), test_interpret_completed_job_preserves_summary_with_long_tails()
 
 ### Community 68 - "test_e2e_smoke.py"
 Cohesion: 0.36
 Nodes (4): test_cross_origin_state_change_rejected_with_csrf_error(), test_health_liveness_is_ok(), test_security_headers_attached_to_responses(), test_unauthenticated_protected_route_returns_401()
 
-### Community 69 - "test_eval.py"
-Cohesion: 0.19
-Nodes (6): compare_with_baseline(), test_compare_with_baseline_reports_signed_deltas(), test_compute_retrieval_metrics_distinguishes_hit_rate_from_recall(), test_dataset_json_is_valid_and_has_broad_coverage(), test_evaluate_isolates_case_errors_and_persists_report(), test_validate_dataset_rejects_malformed_inputs()
-
-### Community 74 - "_stream_graph_and_get_state"
-Cohesion: 0.33
-Nodes (5): _emit_node_update(), _set_step_status(), _stream_graph_and_get_state(), test_stream_graph_flags_aget_state_failure(), aget_state()
-
-### Community 75 - "pool.py"
+### Community 69 - "pytest"
 Cohesion: 0.20
-Nodes (3): run_migrations(), init_pool(), _safe_close()
+Nodes (7): SandboxWorkspace, test_context_manager_cleans_up_on_exception(), test_prepare_files_writes_safely_inside_sandbox(), test_resolve_safe_path_blocks_symlink_escape(), test_resolve_safe_path_blocks_traversal_and_absolute_paths(), test_root_property_is_immutable(), test_validate_root_rejects_cleaned_workspace()
+
+### Community 70 - "errors.py"
+Cohesion: 0.16
+Nodes (5): register_exception_handlers(), request_validation_error_handler(), validation_error_handler(), _sanitize_validation_errors(), test_validation_error_handler_sanitizes_non_serializable_ctx()
+
+### Community 71 - "test_security_and_perf_fixes.py"
+Cohesion: 0.19
+Nodes (4): _match_rate_limit_rule(), test_get_repo_archive_files_filters_symlinks_and_tracks_truncation(), test_github_write_sanitizes_internal_exception_message(), test_match_rate_limit_rule_covers_index_and_approval_routes()
+
+### Community 74 - "runs.py"
+Cohesion: 0.13
+Nodes (17): create_run(), CreateRunRequest, _emit_node_update(), _execute_run(), _mark_run_failed(), _resume_run(), _set_step_status(), _stream_graph_and_get_state() (+9 more)
+
+### Community 75 - "runner.py"
+Cohesion: 0.11
+Nodes (11): _is_allowed_ws_origin(), _normalize_origin(), _parse_valid_uuids(), _renew_owned_leases(), _sanitize_job_log_event(), _upsert_runner_state(), ws_runner(), ws_ui() (+3 more)
 
 ### Community 76 - "langgraph_memory.py"
-Cohesion: 0.17
-Nodes (3): get_checkpointer(), prune_old_checkpoints(), setup_langgraph_tables()
+Cohesion: 0.22
+Nodes (3): get_checkpointer(), setup_langgraph_tables(), test_langgraph_checkpointer_and_store_share_app_pool()
 
 ### Community 78 - "phase1.test.jsx"
-Cohesion: 0.33
-Nodes (7): CATEGORY_META, FindingCard(), RepoSelector(), NewRunPage(), ReviewReportPage(), TABS, react-router-dom
+Cohesion: 0.80
+Nodes (3): RepoSelector(), NewRunPage(), react-router-dom
 
-### Community 80 - "conftest.py"
-Cohesion: 0.22
-Nodes (3): clear_client_cache(), _reset_gateway_client_cache(), _reset_pool_state()
+### Community 82 - "chunker.py"
+Cohesion: 0.21
+Nodes (6): walk(), CodeChunk, _extract_symbol_name(), _hash(), _line_fallback(), _emit_chunk()
 
-### Community 83 - "tracing.py"
-Cohesion: 0.33
-Nodes (4): redact_text(), _sanitize_trace_dict(), sanitize_trace_payload(), test_tracing_redacts_secrets_and_db_credentials()
+### Community 83 - "chunk_source"
+Cohesion: 0.23
+Nodes (10): chunk_source(), should_index_file(), test_chunk_source_caps_minified_single_line_file_to_max_chunk_chars(), test_chunk_source_preserves_top_level_code_alongside_symbols(), test_chunk_source_js_arrow_functions(), test_chunk_source_python_function_and_class_methods(), test_chunk_source_rejects_binary_nul_bytes(), test_chunk_source_splits_oversized_ast_symbol_and_captures_nested_functions() (+2 more)
 
 ### Community 84 - "react-hot-toast"
 Cohesion: 0.25
 Nodes (8): dependencies, lucide-react@^0.469.0, react@^18.3.1, react-dom@^18.3.1, react-hot-toast@^2.6.1, react-router-dom@^7.1.1, react-dom, react-hot-toast
 
 ### Community 85 - "run_eval.py"
-Cohesion: 0.15
-Nodes (9): configure_langsmith_tracing(), traceable_redacted(), compute_retrieval_metrics(), evaluate(), main(), _normalize_path(), _print_summary(), _traced_hybrid_search() (+1 more)
+Cohesion: 0.08
+Nodes (21): redact_text(), _sanitize_trace_dict(), sanitize_trace_payload(), traceable_redacted(), close_pool(), compare_with_baseline(), compute_retrieval_metrics(), evaluate() (+13 more)
 
 ### Community 86 - "scripts"
 Cohesion: 0.29
 Nodes (7): scripts, build, dev, lint, preview, test, test:watch
 
+### Community 87 - "typing"
+Cohesion: 0.24
+Nodes (4): codebase_node(), _deduplicate_contained_chunks(), hybrid_search(), test_deduplicate_contained_chunks_removes_nested_overlap()
+
 ### Community 89 - "executor.py"
-Cohesion: 0.10
-Nodes (8): ContainerResult, build_create_args(), _collect_concolic_admission(), JobSpec, validate_timeout(), get_sandbox_base_dir(), sweep_orphaned_sandboxes(), test_concolic_does_not_target_mixed_file_with_skipped_function()
+Cohesion: 0.12
+Nodes (4): count_function_branches(), build_create_args(), JobSpec, validate_timeout()
+
+### Community 90 - "criticalFlows.test.jsx"
+Cohesion: 0.31
+Nodes (6): DiffViewer(), downloadFullDiff(), MAX_DIFF_LINES, ApprovalPage(), submitDecision(), subscribers
+
+### Community 91 - "local-runner/tests/test_full_audit_invariants.py"
+Cohesion: 0.27
+Nodes (4): _collect_concolic_admission(), test_concolic_counterexamples_count_matches_output(), test_concolic_does_not_target_mixed_file_with_skipped_function(), test_concolic_skips_container_when_no_python_functions()
+
+### Community 92 - "test_auth.py"
+Cohesion: 0.33
+Nodes (5): sign_payload(), test_callback_allowlisted_user_success(), test_callback_forbidden_non_allowlisted_user(), test_callback_state_mismatch(), test_me_unauthenticated_and_authenticated_and_logout()
+
+### Community 93 - "run_forever"
+Cohesion: 0.31
+Nodes (6): _safe_container_name(), run_forever(), _claim_serialized(), _listen(), _send_job_log(), test_safe_container_name_avoids_collisions()
+
+### Community 95 - "asyncio"
+Cohesion: 0.32
+Nodes (4): test_create_pr_node_returns_existing_pr_url_idempotently(), test_fix_generator_prioritizes_newest_verified_failure_over_older_findings(), fake_invoke(), test_resume_run_marks_failed_when_create_pr_returns_errors()
+
+### Community 97 - "ReviewReportPage.jsx"
+Cohesion: 0.48
+Nodes (5): cleanFixText(), FindingCard(), ReviewReportPage(), SEVERITY_ORDER, sortFindingsBySeverity()
 
 ## Knowledge Gaps
 - **43 isolated node(s):** `Owner Clicks Login (GET /api/auth/login)`, `Session Cookie (HttpOnly, Secure, SameSite=Lax -> Vercel SPA)`, `GitHub PR (New Branch Only, Never Main)`, `Graph Pauses (LangGraph interrupt & Neon Checkpoint)`, `Three-Bucket Finding Honesty Contract` (+38 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 534 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **22 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 564 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **27 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `AppError` connect `AppError` to `auth.py`, `ModelSpec`, `main_graph.py`, `github_write.py`, `errors.py`, `test_hardening_fixes.py`, `test_rag_indexer_retriever.py`, `test_decide_approval_confirm_pr_rejects_concurrent_duplicate`, `github_read.py`, `AppError`, `patch_applier.py`, `typing`, `create_branch_commit_and_pr`, `get_pool`, `runner.py`, `test_github_and_repos.py`, `gateway.py`, `backend/tests/test_audit_fixes.py`, `_validate_repo_file_path`?**
-  _High betweenness centrality (0.089) - this node is a cross-community bridge._
-- **Are the 33 inferred relationships involving `AppError` (e.g. with `documentation_node()` and `fix_generator_node()`) actually correct?**
-  _`AppError` has 33 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `AppError` connect `AppError` to `security.py`, `ModelSpec`, `main_graph.py`, `fix_generator.py`, `test_hardening_fixes.py`, `test_rag_indexer_retriever.py`, `test_phase8_graph.py`, `github_read.py`, `parse_unified_diff`, `human_approval_node`, `internal.py`, `test_github_write_guard.py`, `get_pool`, `runner.py`, `AppError`, `test_github_and_repos.py`, `backend/tests/test_full_audit_invariants.py`, `gateway.py`, `backend/tests/test_audit_fixes.py`, `errors.py`, `test_security_and_perf_fixes.py`, `runs.py`, `runner.py`, `typing`, `test_decide_approval_confirm_pr_rejects_concurrent_duplicate`, `indexer.py`?**
+  _High betweenness centrality (0.101) - this node is a cross-community bridge._
+- **Are the 37 inferred relationships involving `AppError` (e.g. with `documentation_node()` and `fix_generator_node()`) actually correct?**
+  _`AppError` has 37 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `Owner Clicks Login (GET /api/auth/login)`, `Session Cookie (HttpOnly, Secure, SameSite=Lax -> Vercel SPA)`, `GitHub PR (New Branch Only, Never Main)` to the rest of the system?**
   _43 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `auth.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.14285714285714285 - nodes in this community are weakly interconnected._
-- **Why does `_ScopedBranchVisitor` connect `_ScopedBranchVisitor` to `branch_counter.py`, `.visit_IfExp`, `.visit_Lambda`, `.visit_ClassDef`?**
-  _High betweenness centrality (0.030) - this node is a cross-community bridge._
+- **Should `logging` be split into smaller, more focused modules?**
+  _Cohesion score 0.10420168067226891 - nodes in this community are weakly interconnected._
+- **Why does `get_pool()` connect `get_pool` to `security.py`, `ModelSpec`, `main_graph.py`, `AppError`, `fix_generator.py`, `test_db.py`, `test_rag_indexer_retriever.py`, `app/main.py`, `human_approval_node`, `internal.py`, `test_github_write_guard.py`, `runner.py`, `AppError`, `rate_limiter.py`, `runs.py`, `runner.py`, `langgraph_memory.py`, `typing`, `test_prune_old_checkpoints_cleans_blobs_and_writes`, `indexer.py`?**
+  _High betweenness centrality (0.024) - this node is a cross-community bridge._
 - **Are the 2 inferred relationships involving `ModelSpec` (e.g. with `_build_client()` and `HierarchicalRateLimiter`) actually correct?**
   _`ModelSpec` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **Should `Frontend Packages & Tooling` be split into smaller, more focused modules?**

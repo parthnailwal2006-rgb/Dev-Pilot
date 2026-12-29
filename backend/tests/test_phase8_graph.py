@@ -611,3 +611,27 @@ async def test_resume_run_marks_failed_when_create_pr_returns_errors(
     await runs._resume_run(str(uuid4()), "thread-1", "approve")
     assert mark_failed.await_count == 1
     assert mark_failed.await_args.args[1] == "EMPTY_PATCH"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_run_short_circuits_after_static_scan_and_in_agents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents import bug_detection, code_review, fix_generator
+
+    assert main_graph._route_after_static_scan({"cancelled": True}) == main_graph.END
+    assert main_graph._route_after_static_scan({"cancelled": False}) == [
+        "bug_detection_node",
+        "code_review_node",
+    ]
+
+    invoke_spy = AsyncMock()
+    monkeypatch.setattr(bug_detection, "invoke_chat", invoke_spy)
+    monkeypatch.setattr(code_review, "invoke_chat", invoke_spy)
+    monkeypatch.setattr(fix_generator, "invoke_chat", invoke_spy)
+
+    state = {"cancelled": True, "retrieved_context_summary": "def f(): return 1", "findings": []}
+    assert await bug_detection.bug_detection_node(state) == {}
+    assert await code_review.code_review_node(state) == {}
+    assert await fix_generator.fix_generator_node(state) == {}
+    assert invoke_spy.await_count == 0

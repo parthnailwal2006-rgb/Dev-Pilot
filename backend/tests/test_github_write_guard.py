@@ -70,7 +70,7 @@ async def test_claim_approved_run_detects_digest_mismatch(monkeypatch: pytest.Mo
     cursor = _FakeCursor(
         [
             None,  # atomic UPDATE returned nothing
-            ("approved", "expected-digest", 42, user_id, future, user_id, user_id, 42, "owner/repo", "devpilot/fix-1"),
+            ("approved", "expected-digest", 42, user_id, future, user_id, user_id, 42, "owner/repo", "devpilot/fix-1", "running"),
         ]
     )
     monkeypatch.setattr(github_write, "get_pool", lambda: _FakePool(cursor))
@@ -99,7 +99,7 @@ async def test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(
 
     # Wrong user
     c1 = _FakeCursor(
-        [None, ("approved", "dig", 42, owner_id, future, owner_id, owner_id, 42, "owner/repo", "devpilot/fix-1")]
+        [None, ("approved", "dig", 42, owner_id, future, owner_id, owner_id, 42, "owner/repo", "devpilot/fix-1", "running")]
     )
     monkeypatch.setattr(github_write, "get_pool", lambda: _FakePool(c1))
     with pytest.raises(AppError) as exc:
@@ -110,7 +110,7 @@ async def test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(
 
     # Expired
     c2 = _FakeCursor(
-        [None, ("approved", "dig", 42, owner_id, past, owner_id, owner_id, 42, "owner/repo", "devpilot/fix-1")]
+        [None, ("approved", "dig", 42, owner_id, past, owner_id, owner_id, 42, "owner/repo", "devpilot/fix-1", "running")]
     )
     monkeypatch.setattr(github_write, "get_pool", lambda: _FakePool(c2))
     with pytest.raises(AppError) as exc:
@@ -121,7 +121,7 @@ async def test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(
 
     # Already consumed
     c3 = _FakeCursor(
-        [None, ("consumed", "dig", 42, owner_id, future, owner_id, owner_id, 42, "owner/repo", "devpilot/fix-1")]
+        [None, ("consumed", "dig", 42, owner_id, future, owner_id, owner_id, 42, "owner/repo", "devpilot/fix-1", "running")]
     )
     monkeypatch.setattr(github_write, "get_pool", lambda: _FakePool(c3))
     with pytest.raises(AppError) as exc:
@@ -132,7 +132,7 @@ async def test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(
 
     # Repo ID mismatch even if name matches
     c4 = _FakeCursor(
-        [None, ("approved", "dig", 42, owner_id, future, owner_id, owner_id, 999, "owner/repo", "devpilot/fix-1")]
+        [None, ("approved", "dig", 42, owner_id, future, owner_id, owner_id, 999, "owner/repo", "devpilot/fix-1", "running")]
     )
     monkeypatch.setattr(github_write, "get_pool", lambda: _FakePool(c4))
     with pytest.raises(AppError) as exc:
@@ -147,7 +147,7 @@ async def test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(
 
     # Branch mismatch
     c5 = _FakeCursor(
-        [None, ("approved", "dig", 42, owner_id, future, owner_id, owner_id, 42, "owner/repo", "devpilot/approved")]
+        [None, ("approved", "dig", 42, owner_id, future, owner_id, owner_id, 42, "owner/repo", "devpilot/approved", "running")]
     )
     monkeypatch.setattr(github_write, "get_pool", lambda: _FakePool(c5))
     with pytest.raises(AppError) as exc:
@@ -159,6 +159,22 @@ async def test_claim_approved_run_rejects_wrong_user_and_expired_and_consumed(
             expected_branch="devpilot/other",
         )
     assert exc.value.code == "APPROVAL_BRANCH_MISMATCH"
+
+    # Cancelled run (TOCTOU guard)
+    c6 = _FakeCursor(
+        [None, ("approved", "dig", 42, owner_id, future, owner_id, owner_id, 42, "owner/repo", "devpilot/fix-1", "cancelled")]
+    )
+    monkeypatch.setattr(github_write, "get_pool", lambda: _FakePool(c6))
+    with pytest.raises(AppError) as exc:
+        await github_write.claim_approved_run_for_write(
+            run_id=run_id,
+            user_id=owner_id,
+            full_name="owner/repo",
+            expected_digest="dig",
+        )
+    assert exc.value.code == "RUN_CANCELLED"
+    assert exc.value.status_code == 409
+    assert "r.status <> 'cancelled'" in c6.executed[0][0]
 
 
 @pytest.mark.asyncio

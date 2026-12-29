@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
@@ -27,7 +28,7 @@ from app.graph.testing_subgraph import signal_run_jobs_updated
 from app.mcp.github_read import (
     create_github_client,
     get_file_content,
-    get_repo_tree,
+    get_repo_archive_files,
 )
 from app.mcp.patch_applier import apply_file_patch, parse_unified_diff
 from app.rag.chunker import should_index_file
@@ -46,8 +47,11 @@ MAX_JOB_LOG_BYTES = 8192
 MAX_WORKSPACE_FILES = 200
 MAX_WORKSPACE_FILE_BYTES = 200_000
 MAX_WORKSPACE_TOTAL_BYTES = 8_000_000
-MAX_WORKSPACE_FETCH_CONCURRENCY = 8
 MAX_RESULT_JSON_BYTES = 1_048_576  # 1 MiB cap on runner result_json payload
+MAX_WORKSPACE_CACHE_ENTRIES = 4
+
+# Bounded immutable cache keyed by (full_name, commit_sha) so parallel jobs in a run share one archive fetch.
+_workspace_snapshot_cache: OrderedDict[tuple[str, str], tuple[dict[str, str], bool]] = OrderedDict()
 
 TERMINAL_JOB_STATUSES = frozenset({"completed", "failed", "cancelled", "expired"})
 
@@ -554,7 +558,7 @@ async def get_job_workspace(
     payload = payload_json if isinstance(payload_json, dict) else {}
     target_repo = str(payload.get("full_name") or full_name or "").strip()
     commit_sha = str(payload.get("commit_sha") or last_indexed_sha or "").strip()
-    patch_diff = str(payload.get("patch_diff") or "").strip()
+    patch_diff = str(payload.get("patch_diff") or "").strip("\r\n")
 
     if not target_repo or not commit_sha:
         raise AppError(
@@ -564,54 +568,30 @@ async def get_job_workspace(
         )
 
     token = decrypt_token(encrypted_token)
-    files: dict[str, str] = {}
-    total_bytes = 0
-    truncated = False
+    cache_key = (target_repo, commit_sha)
+    cached = _workspace_snapshot_cache.get(cache_key)
 
     async with create_github_client() as client:
-        tree = await get_repo_tree(token, target_repo, commit_sha, client=client)
-        candidate_paths: list[str] = []
-        for entry in tree.tree:
-            if entry.type != "blob" or entry.mode == "120000":
-                continue
-            if entry.size > MAX_WORKSPACE_FILE_BYTES:
-                truncated = True
-                continue
-            if not should_index_file(entry.path, entry.size):
-                continue
-            candidate_paths.append(entry.path)
-        if len(candidate_paths) > MAX_WORKSPACE_FILES:
-            candidate_paths = candidate_paths[:MAX_WORKSPACE_FILES]
-            truncated = True
-
-        sem = asyncio.Semaphore(MAX_WORKSPACE_FETCH_CONCURRENCY)
-
-        async def _fetch_one(rel_path: str) -> tuple[str, str | None]:
-            async with sem:
-                try:
-                    content = await get_file_content(
-                        token, target_repo, rel_path, ref=commit_sha, client=client
-                    )
-                    return rel_path, content
-                except AppError as exc:
-                    if exc.code in {
-                        "GITHUB_FILE_UNSUPPORTED",
-                        "GITHUB_INVALID_ENCODING",
-                        "GITHUB_NOT_FOUND",
-                    }:
-                        return rel_path, None
-                    raise
-
-        fetched_results = await asyncio.gather(*(_fetch_one(p) for p in candidate_paths))
-        for rel_path, content in fetched_results:
-            if content is None:
-                continue
-            encoded_len = len(content.encode("utf-8"))
-            if total_bytes + encoded_len > MAX_WORKSPACE_TOTAL_BYTES:
-                truncated = True
-                break
-            files[rel_path] = content
-            total_bytes += encoded_len
+        if cached is not None:
+            _workspace_snapshot_cache.move_to_end(cache_key)
+            base_files, truncated = cached
+            files = dict(base_files)
+        else:
+            base_files, truncated = await get_repo_archive_files(
+                token,
+                target_repo,
+                commit_sha,
+                max_files=MAX_WORKSPACE_FILES,
+                max_file_bytes=MAX_WORKSPACE_FILE_BYTES,
+                max_total_bytes=MAX_WORKSPACE_TOTAL_BYTES,
+                file_filter=should_index_file,
+                client=client,
+            )
+            _workspace_snapshot_cache[cache_key] = (base_files, truncated)
+            _workspace_snapshot_cache.move_to_end(cache_key)
+            while len(_workspace_snapshot_cache) > MAX_WORKSPACE_CACHE_ENTRIES:
+                _workspace_snapshot_cache.popitem(last=False)
+            files = dict(base_files)
 
         patch_applied = False
         if patch_diff:
@@ -787,14 +767,13 @@ async def ws_runner(websocket: WebSocket) -> None:
             mtype = msg.get("type")
             if mtype == "runner.sync":
                 try:
+                    # Pin runner_id to the authenticated connection header rather than trusting frame JSON.
                     sync_payload = RunnerSyncBody(
-                        runner_id=str(msg.get("runner_id") or connected_runner_id),
+                        runner_id=connected_runner_id,
                         docker_healthy=bool(msg.get("docker_healthy", False)),
                         active_job_ids=[str(j) for j in (msg.get("active_job_ids") or [])],
                         jobs=msg.get("jobs") or [],
                     )
-                    connected_runner_id = sync_payload.runner_id
-                    hub.set_runner(websocket, connected_runner_id)
                     ack = await reconcile_runner_sync(sync_payload)
                     await websocket.send_json({"type": "runner.sync_ack", **ack})
                     await hub.broadcast_ui(
@@ -808,15 +787,13 @@ async def ws_runner(websocket: WebSocket) -> None:
                     await websocket.send_json({"type": "runner.sync_error", "message": "Sync failed."})
             elif mtype == "runner.heartbeat":
                 try:
-                    runner_id = str(msg.get("runner_id") or connected_runner_id)
-                    connected_runner_id = runner_id
                     docker_ok = bool(msg.get("docker_healthy", False))
                     raw_list = msg.get("active_job_ids")
                     raw_ids = [str(j) for j in raw_list] if isinstance(raw_list, list) else []
                     valid_ids = _parse_valid_uuids(raw_ids)
-                    await _upsert_runner_state(runner_id, docker_ok, valid_ids)
+                    await _upsert_runner_state(connected_runner_id, docker_ok, valid_ids)
                     if valid_ids:
-                        await _renew_owned_leases(runner_id, valid_ids)
+                        await _renew_owned_leases(connected_runner_id, valid_ids)
                     await hub.broadcast_ui(
                         {"type": "runner.status", "status": "online" if docker_ok else "docker_unhealthy"}
                     )

@@ -74,7 +74,7 @@ export function RunnerStatusProvider({ children }) {
       ws.onclose = (event) => {
         setWsConnected(false);
         if (cancelled) return;
-        if (event?.code === 1008 || event?.code === 4401) return;
+        if (event?.code === 1008 || event?.code === 4401 || event?.code === 4403) return;
         const delay = Math.min(30000, 2000 * 2 ** attempt) + Math.floor(Math.random() * 500);
         attempt += 1;
         timer = window.setTimeout(connect, delay);

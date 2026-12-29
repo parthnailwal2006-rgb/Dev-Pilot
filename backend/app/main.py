@@ -1,3 +1,5 @@
+import ipaddress
+import re
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
@@ -14,6 +16,7 @@ from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.core.logging_config import configure_logging
 from app.core.rate_limit import api_rate_limiter
+from app.core.tracing import configure_langsmith_tracing
 from app.db.pool import check_db_health, close_pool, init_pool
 
 logger = configure_logging()
@@ -25,6 +28,50 @@ _RATE_LIMIT_RULES: dict[tuple[str, str], tuple[int, float]] = {
     ("POST", "/api/auth/logout"): (30, 60.0),
     ("POST", "/api/runs"): (20, 60.0),
 }
+_PATTERN_RATE_LIMIT_RULES: tuple[tuple[str, re.Pattern[str], str, int, float], ...] = (
+    ("POST", re.compile(r"^/api/repos/[^/]+/index$"), "POST:/api/repos/{repo_id}/index", 10, 60.0),
+    ("POST", re.compile(r"^/api/runs/[^/]+/approval$"), "POST:/api/runs/{run_id}/approval", 20, 60.0),
+)
+
+
+def _match_rate_limit_rule(method: str, path: str) -> tuple[str, int, float] | None:
+    exact = _RATE_LIMIT_RULES.get((method, path))
+    if exact is not None:
+        return f"{method}:{path}", exact[0], exact[1]
+    for rule_method, pattern, bucket, limit, window_seconds in _PATTERN_RATE_LIMIT_RULES:
+        if method == rule_method and pattern.match(path):
+            return bucket, limit, window_seconds
+    return None
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Resolve client IP from trusted proxy headers using rightmost trusted hop selection.
+
+    Behind an appending reverse proxy (e.g. Render, nginx, ALB), callers can spoof leftmost
+    `X-Forwarded-For` values. Selecting the hop `trusted_proxy_hops` from the right prevents
+    rate-limit bucket rotation.
+    """
+    if settings.trust_proxy_headers or settings.app_env.lower() == "production":
+        forwarded_for = request.headers.get("x-forwarded-for")
+        if forwarded_for:
+            parts = [part.strip() for part in forwarded_for.split(",") if part.strip()]
+            if parts:
+                raw_hops = getattr(settings, "trusted_proxy_hops", 1)
+                hops = raw_hops if isinstance(raw_hops, int) and raw_hops >= 1 else 1
+                idx = max(0, len(parts) - hops)
+                candidate = parts[idx]
+                try:
+                    return str(ipaddress.ip_address(candidate))
+                except ValueError:
+                    pass
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip:
+            candidate = real_ip.strip()
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
+    return request.client.host if request.client is not None else "unknown"
 
 
 def _normalize_origin(raw: str | None) -> tuple[str, str, int] | None:
@@ -59,6 +106,8 @@ def _is_trusted_http_origin(request: Request) -> bool:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    tracing_active = configure_langsmith_tracing()
+    logger.info("LangSmith tracing active=%s project=%s", tracing_active, settings.langsmith_project)
     await init_pool()
     try:
         swept = await reconcile_orphaned_runs()
@@ -98,12 +147,12 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
             },
         )
 
-    rule = _RATE_LIMIT_RULES.get((method, path))
-    if rule is not None:
-        limit, window_seconds = rule
-        client_ip = request.client.host if request.client is not None else "unknown"
+    matched_rule = _match_rate_limit_rule(method, path)
+    if matched_rule is not None:
+        bucket, limit, window_seconds = matched_rule
+        client_ip = _extract_client_ip(request)
         allowed, retry_after = api_rate_limiter.check(
-            bucket=f"{method}:{path}",
+            bucket=bucket,
             client_ip=client_ip,
             limit=limit,
             window_seconds=window_seconds,

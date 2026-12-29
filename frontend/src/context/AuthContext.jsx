@@ -7,12 +7,22 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [githubAuthExpired, setGithubAuthExpired] = useState(false);
   const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    const handleGithubUnauthorized = () => setGithubAuthExpired(true);
+    window.addEventListener("devpilot:github-unauthorized", handleGithubUnauthorized);
+    return () => {
+      window.removeEventListener("devpilot:github-unauthorized", handleGithubUnauthorized);
+    };
+  }, []);
 
   const refreshUser = useCallback(async () => {
     const reqId = ++requestIdRef.current;
     setLoading(true);
     setError(null);
+    setGithubAuthExpired(false);
     try {
       const me = await apiRequest("/api/auth/me");
       if (reqId === requestIdRef.current) setUser(me);
@@ -55,6 +65,7 @@ export function AuthProvider({ children }) {
     } finally {
       requestIdRef.current += 1;
       setUser(null);
+      setGithubAuthExpired(false);
     }
   }, []);
 
@@ -65,6 +76,7 @@ export function AuthProvider({ children }) {
         isAuthenticated: Boolean(user),
         loading,
         error,
+        githubAuthExpired,
         logout,
         refreshUser,
       }}
