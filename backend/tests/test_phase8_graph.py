@@ -583,7 +583,7 @@ async def test_execute_run_marks_whitespace_only_patch_completed(
     monkeypatch.setattr(runs, "get_compiled_graph", lambda: _FakeGraph())
     monkeypatch.setattr(runs, "get_pool", lambda: _SqlPool())
 
-    await runs._execute_run({"run_id": str(uuid4())}, "thread-1")
+    await runs._execute_run({"run_id": str(uuid4()), "user_id": str(uuid4())}, "thread-1")
     assert any("SET status = 'completed'" in sql for sql in executed_sql)
 
 
@@ -608,7 +608,7 @@ async def test_resume_run_marks_failed_when_create_pr_returns_errors(
     monkeypatch.setattr(runs, "get_compiled_graph", lambda: _FakeGraph())
     monkeypatch.setattr(runs, "_mark_run_failed", mark_failed)
 
-    await runs._resume_run(str(uuid4()), "thread-1", "approve")
+    await runs._resume_run(str(uuid4()), "thread-1", "approve", user_id=str(uuid4()))
     assert mark_failed.await_count == 1
     assert mark_failed.await_args.args[1] == "EMPTY_PATCH"
 

@@ -134,6 +134,7 @@ async def test_stream_graph_flags_aget_state_failure():
         {"run_id": "r1"},
         {"configurable": {"thread_id": "t1"}},
         "r1",
+        user_id="user-1",
     )
     assert has_interrupt is False
     assert values.get(runs_api._SNAPSHOT_ERROR_KEY) == "Unable to verify final workflow state."
@@ -184,11 +185,20 @@ async def test_broadcast_ui_sends_concurrently_and_drops_dead_sockets():
     test_hub = ConnectionHub()
     good_ws = AsyncMock()
     bad_ws = AsyncMock()
+    other_user_ws = AsyncMock()
     bad_ws.send_json = AsyncMock(side_effect=RuntimeError("closed"))
-    test_hub.ui_sockets.add(good_ws)
-    test_hub.ui_sockets.add(bad_ws)
+    test_hub.add_ui_socket("user-a", good_ws)
+    test_hub.add_ui_socket("user-a", bad_ws)
+    test_hub.add_ui_socket("user-b", other_user_ws)
 
-    await test_hub.broadcast_ui({"type": "ping"})
+    await test_hub.broadcast_ui({"type": "ping"}, user_id="user-a")
     good_ws.send_json.assert_awaited_once_with({"type": "ping"})
-    assert good_ws in test_hub.ui_sockets
-    assert bad_ws not in test_hub.ui_sockets
+    other_user_ws.send_json.assert_not_awaited()
+    assert good_ws in test_hub.ui_sockets["user-a"]
+    assert bad_ws not in test_hub.ui_sockets["user-a"]
+
+    test_hub.remove_ui_socket("user-a", good_ws)
+    assert "user-a" not in test_hub.ui_sockets
+
+    await test_hub.broadcast_all_ui({"type": "runner.status", "status": "online"})
+    other_user_ws.send_json.assert_awaited_once_with({"type": "runner.status", "status": "online"})

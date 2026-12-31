@@ -70,7 +70,7 @@ def _set_step_status(run_id: str, node_name: str, status: str) -> None:
     _run_step_statuses.setdefault(run_id, {})[node_name] = status
 
 
-async def _emit_node_update(run_id: str, node_name: str, status: str = "completed") -> None:
+async def _emit_node_update(run_id: str, node_name: str, status: str = "completed", *, user_id: str) -> None:
     _set_step_status(run_id, node_name, status)
     await hub.broadcast_ui(
         {
@@ -78,7 +78,8 @@ async def _emit_node_update(run_id: str, node_name: str, status: str = "complete
             "run_id": run_id,
             "node": node_name,
             "status": status,
-        }
+        },
+        user_id=user_id,
     )
     await hub.broadcast_ui(
         {
@@ -87,7 +88,8 @@ async def _emit_node_update(run_id: str, node_name: str, status: str = "complete
             "stream": "system",
             "line": f"[workflow] {node_name} -> {status}",
             "message": f"[workflow] {node_name} -> {status}",
-        }
+        },
+        user_id=user_id,
     )
 
 
@@ -96,8 +98,10 @@ async def _stream_graph_and_get_state(
     graph_input,
     config: dict,
     run_id: str,
+    *,
+    user_id: str,
 ) -> tuple[dict, bool]:
-    """Stream node updates to UI sockets and return (final_state_values, has_interrupt)."""
+    """Stream node updates to UI sockets owned by `user_id` and return (final_state_values, has_interrupt)."""
     merged_values: dict = dict(graph_input) if isinstance(graph_input, dict) else {}
     has_interrupt = False
     async for update in graph.astream(graph_input, config=config, stream_mode="updates"):
@@ -117,12 +121,13 @@ async def _stream_graph_and_get_state(
                         "type": "run.approval_required",
                         "run_id": run_id,
                         "stage": interrupt_stage,
-                    }
+                    },
+                    user_id=user_id,
                 )
                 continue
             if isinstance(node_output, dict):
                 merged_values.update(node_output)
-            await _emit_node_update(run_id, node_name, "completed")
+            await _emit_node_update(run_id, node_name, "completed", user_id=user_id)
 
     aget_state = getattr(graph, "aget_state", None)
     if callable(aget_state):
@@ -194,23 +199,31 @@ async def _mark_run_failed(
     code: str,
     message: str,
     report_json: dict | None = None,
+    *,
+    user_id: str | None = None,
 ) -> None:
+    resolved_user_id = user_id
     async with get_pool().connection() as conn, conn.cursor() as cur:
         if report_json is not None:
             await cur.execute(
-                "UPDATE runs SET status = 'failed', error_json = %s, report_json = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
+                "UPDATE runs SET status = 'failed', error_json = %s, report_json = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled' RETURNING user_id;",
                 (Jsonb({"code": code, "message": message[:500]}), Jsonb(report_json), run_id),
             )
         else:
             await cur.execute(
-                "UPDATE runs SET status = 'failed', error_json = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled';",
+                "UPDATE runs SET status = 'failed', error_json = %s, updated_at = NOW() WHERE id = %s AND status <> 'cancelled' RETURNING user_id;",
                 (Jsonb({"code": code, "message": message[:500]}), run_id),
             )
-    await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "failed"})
+        row = await cur.fetchone()
+        if resolved_user_id is None and row is not None and row[0]:
+            resolved_user_id = str(row[0])
+    if resolved_user_id:
+        await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "failed"}, user_id=resolved_user_id)
 
 
 async def _execute_run(initial_state: dict, thread_id: str) -> None:
     run_id = initial_state["run_id"]
+    user_id = str(initial_state["user_id"])
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 25}
     try:
         async with get_pool().connection() as conn, conn.cursor() as cur:
@@ -223,7 +236,13 @@ async def _execute_run(initial_state: dict, thread_id: str) -> None:
                 return
         async with acquire_thread_lock(thread_id):
             graph = get_compiled_graph()
-            result, has_interrupt = await _stream_graph_and_get_state(graph, initial_state, config, run_id)
+            result, has_interrupt = await _stream_graph_and_get_state(
+                graph,
+                initial_state,
+                config,
+                run_id,
+                user_id=user_id,
+            )
         snapshot_error = result.pop(_SNAPSHOT_ERROR_KEY, None)
         final_report = result.get("final_report")
         if has_interrupt:
@@ -241,6 +260,7 @@ async def _execute_run(initial_state: dict, thread_id: str) -> None:
                 "STATE_SNAPSHOT_FAILED",
                 f"Could not verify final run state: {snapshot_error}",
                 report_json=final_report,
+                user_id=user_id,
             )
             return
 
@@ -252,6 +272,7 @@ async def _execute_run(initial_state: dict, thread_id: str) -> None:
                 str(last_err.get("code") or "RUN_EXECUTION_ERROR"),
                 str(last_err.get("message") or "Run exited with errors."),
                 report_json=final_report,
+                user_id=user_id,
             )
             return
 
@@ -279,17 +300,25 @@ async def _execute_run(initial_state: dict, thread_id: str) -> None:
                     """,
                     (run_id,),
                 )
-        await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"})
+        await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"}, user_id=user_id)
     except Exception:
         logger.exception("Run execution failed for run_id=%s", run_id)
         await _mark_run_failed(
             run_id,
             "RUN_EXECUTION_ERROR",
             "An internal error occurred while executing the run.",
+            user_id=user_id,
         )
 
 
-async def _resume_run(run_id: str, thread_id: str, decision: str, stage: str = "pr_approval") -> None:
+async def _resume_run(
+    run_id: str,
+    thread_id: str,
+    decision: str,
+    stage: str = "pr_approval",
+    *,
+    user_id: str,
+) -> None:
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 25}
     try:
         async with acquire_thread_lock(thread_id):
@@ -299,6 +328,7 @@ async def _resume_run(run_id: str, thread_id: str, decision: str, stage: str = "
                 Command(resume={"decision": decision, "stage": stage}),
                 config,
                 run_id,
+                user_id=user_id,
             )
         snapshot_error = result.pop(_SNAPSHOT_ERROR_KEY, None)
         if not has_interrupt:
@@ -307,6 +337,7 @@ async def _resume_run(run_id: str, thread_id: str, decision: str, stage: str = "
                     run_id,
                     "STATE_SNAPSHOT_FAILED",
                     f"Could not verify final run state: {snapshot_error}",
+                    user_id=user_id,
                 )
             elif decision == "reject":
                 async with get_pool().connection() as conn, conn.cursor() as cur:
@@ -314,13 +345,14 @@ async def _resume_run(run_id: str, thread_id: str, decision: str, stage: str = "
                         "UPDATE runs SET status = 'completed', updated_at = NOW() WHERE id = %s AND status NOT IN ('cancelled', 'failed');",
                         (run_id,),
                     )
-                await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"})
+                await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"}, user_id=user_id)
             elif not result.get("pr_url") and result.get("errors"):
                 last_err = result["errors"][-1] if isinstance(result["errors"][-1], dict) else {}
                 await _mark_run_failed(
                     run_id,
                     str(last_err.get("code") or "PR_CREATION_FAILED"),
                     str(last_err.get("message") or "Pull Request creation did not complete."),
+                    user_id=user_id,
                 )
             else:
                 async with get_pool().connection() as conn, conn.cursor() as cur:
@@ -328,13 +360,14 @@ async def _resume_run(run_id: str, thread_id: str, decision: str, stage: str = "
                         "UPDATE runs SET status = 'completed', updated_at = NOW() WHERE id = %s AND status = 'running';",
                         (run_id,),
                     )
-                await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"})
+                await hub.broadcast_ui({"type": "run.completed", "run_id": run_id, "status": "completed"}, user_id=user_id)
     except Exception:
         logger.exception("Run resume failed for run_id=%s", run_id)
         await _mark_run_failed(
             run_id,
             "RUN_RESUME_ERROR",
             "An internal error occurred while resuming the run.",
+            user_id=user_id,
         )
 
 
@@ -515,7 +548,10 @@ async def cancel_run(run_id: uuid.UUID, session: Annotated[dict, Depends(get_cur
                 "job_ids": cancelled_job_ids,
             }
         )
-    await hub.broadcast_ui({"type": "run.completed", "run_id": run_id_str, "status": "cancelled"})
+    await hub.broadcast_ui(
+        {"type": "run.completed", "run_id": run_id_str, "status": "cancelled"},
+        user_id=session["user_id"],
+    )
     return {"run_id": run_id_str, "status": "cancelled"}
 
 
@@ -617,7 +653,7 @@ async def decide_approval(
             )
             if await cur.fetchone() is None:
                 raise AppError("INVALID_STAGE", "Run is no longer awaiting PR/doc confirmation.", 409)
-        background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision, "confirm_pr")
+        background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision, "confirm_pr", user_id=user_id)
         return {"run_id": run_id_str, "stage": "confirm_pr", "doc_pr_consent": "approved" if body.decision == "approve" else "rejected"}
 
     # Step 2 (or single-step when include_docs=False): authoritative PR approval
@@ -729,5 +765,5 @@ async def decide_approval(
         )
         if await cur.fetchone() is None:
             raise AppError("RUN_CANCELLED", "Run was cancelled before resuming.", 409)
-    background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision, "pr_approval")
+    background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision, "pr_approval", user_id=user_id)
     return {"run_id": run_id_str, "stage": "pr_approval", "approval_status": new_status}

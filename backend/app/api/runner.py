@@ -44,6 +44,29 @@ INFRA_RETRY_BASE_SECONDS = 15
 INFRA_RETRY_MAX_SECONDS = 120
 DEFAULT_RUNNER_ID = "windows-local-1"
 MAX_JOB_LOG_BYTES = 8192
+MAX_RUN_OWNER_CACHE = 512
+_run_owner_cache: dict[str, str] = {}
+
+
+async def _get_run_owner_id(run_id: str) -> str | None:
+    """Resolve the owning user_id for a run_id from cache or PostgreSQL."""
+    try:
+        normalized = str(UUID(run_id))
+    except (ValueError, TypeError):
+        return None
+    cached = _run_owner_cache.get(normalized)
+    if cached:
+        return cached
+    async with get_pool().connection() as conn, conn.cursor() as cur:
+        await cur.execute("SELECT user_id FROM runs WHERE id = %s;", (normalized,))
+        row = await cur.fetchone()
+    if row is None or not row[0]:
+        return None
+    owner_id = str(row[0])
+    if len(_run_owner_cache) >= MAX_RUN_OWNER_CACHE:
+        _run_owner_cache.pop(next(iter(_run_owner_cache)), None)
+    _run_owner_cache[normalized] = owner_id
+    return owner_id
 MAX_WORKSPACE_FILES = 200
 MAX_WORKSPACE_FILE_BYTES = 200_000
 MAX_WORKSPACE_TOTAL_BYTES = 8_000_000
@@ -392,7 +415,7 @@ async def sync_runner_state(
     if not verify_runner_bearer(authorization):
         raise AppError("UNAUTHORIZED_RUNNER", "Invalid runner token.", 401)
     result = await reconcile_runner_sync(body)
-    await hub.broadcast_ui(
+    await hub.broadcast_all_ui(
         {
             "type": "runner.status",
             "status": "online" if body.docker_healthy else "docker_unhealthy",
@@ -776,7 +799,7 @@ async def ws_runner(websocket: WebSocket) -> None:
                     )
                     ack = await reconcile_runner_sync(sync_payload)
                     await websocket.send_json({"type": "runner.sync_ack", **ack})
-                    await hub.broadcast_ui(
+                    await hub.broadcast_all_ui(
                         {
                             "type": "runner.status",
                             "status": "online" if sync_payload.docker_healthy else "docker_unhealthy",
@@ -794,7 +817,7 @@ async def ws_runner(websocket: WebSocket) -> None:
                     await _upsert_runner_state(connected_runner_id, docker_ok, valid_ids)
                     if valid_ids:
                         await _renew_owned_leases(connected_runner_id, valid_ids)
-                    await hub.broadcast_ui(
+                    await hub.broadcast_all_ui(
                         {"type": "runner.status", "status": "online" if docker_ok else "docker_unhealthy"}
                     )
                 except Exception:
@@ -802,14 +825,18 @@ async def ws_runner(websocket: WebSocket) -> None:
             elif mtype == "job.log":
                 safe_log = _sanitize_job_log_event(msg)
                 if safe_log is not None:
-                    await hub.broadcast_ui(safe_log)
+                    owner_user_id = await _get_run_owner_id(safe_log["run_id"])
+                    if owner_user_id is not None:
+                        await hub.broadcast_ui(safe_log, user_id=owner_user_id)
+                    else:
+                        logger.warning("Dropped job.log frame for unknown run_id=%s.", safe_log["run_id"])
                 else:
                     logger.warning("Dropped malformed or invalid job.log frame from runner.")
     except (WebSocketDisconnect, TimeoutError):
         pass
     finally:
         if hub.clear_runner(websocket):
-            await hub.broadcast_ui({"type": "runner.status", "status": "offline"})
+            await hub.broadcast_all_ui({"type": "runner.status", "status": "offline"})
 
 
 @router.websocket("/ws/ui")
@@ -818,12 +845,16 @@ async def ws_ui(websocket: WebSocket) -> None:
         await websocket.close(code=4403)
         return
     try:
-        extract_session_from_ws(websocket)
+        session = extract_session_from_ws(websocket)
     except Exception:  # noqa: BLE001
         await websocket.close(code=4401)
         return
+    user_id = str(session.get("user_id") or "").strip()
+    if not user_id:
+        await websocket.close(code=4401)
+        return
     await websocket.accept()
-    hub.ui_sockets.add(websocket)
+    hub.add_ui_socket(user_id, websocket)
     try:
         snapshot = await runner_status({})
         await websocket.send_json({"type": "runner.status", **snapshot})
@@ -835,4 +866,4 @@ async def ws_ui(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        hub.ui_sockets.discard(websocket)
+        hub.remove_ui_socket(user_id, websocket)
