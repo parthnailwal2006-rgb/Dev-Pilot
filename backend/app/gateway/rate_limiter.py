@@ -32,12 +32,13 @@ class HierarchicalRateLimiter:
                 time.monotonic() + seconds,
             )
 
-    async def can_attempt(self, spec: ModelSpec) -> bool:
-        """Reserve an RPM slot if not cooling and within account + per-model limits.
+    async def can_attempt(self, spec: ModelSpec, *, count: int = 1) -> bool:
+        """Reserve ``count`` RPM slots if not cooling and within account + per-model limits.
 
         Timestamps are intentionally retained on downstream network/API failures (fail-closed)
         because ambiguous errors like timeouts may still have counted against provider RPM.
         """
+        cost = max(1, count)
         now = time.monotonic()
         mkey = self._model_key(spec)
         async with self._lock:
@@ -47,14 +48,16 @@ class HierarchicalRateLimiter:
             mod_q = self._model_hits.setdefault(mkey, deque())
             self._prune(acc_q, now)
             self._prune(mod_q, now)
-            if len(acc_q) >= spec.account_rpm_limit or len(mod_q) >= spec.model_rpm_limit:
+            if len(acc_q) + cost > spec.account_rpm_limit or len(mod_q) + cost > spec.model_rpm_limit:
                 return False
-            acc_q.append(now)
-            mod_q.append(now)
+            now_hits = [now] * cost
+            acc_q.extend(now_hits)
+            mod_q.extend(now_hits)
             return True
 
-    async def seconds_until_available(self, spec: ModelSpec) -> float:
-        """Return seconds until ``spec`` leaves cooldown and has an RPM slot available."""
+    async def seconds_until_available(self, spec: ModelSpec, *, count: int = 1) -> float:
+        """Return seconds until ``spec`` leaves cooldown and has ``count`` RPM slots available."""
+        cost = max(1, count)
         now = time.monotonic()
         mkey = self._model_key(spec)
         async with self._lock:
@@ -64,13 +67,17 @@ class HierarchicalRateLimiter:
             acc_wait = 0.0
             if acc_q is not None:
                 self._prune(acc_q, now)
-                if len(acc_q) >= spec.account_rpm_limit and acc_q:
-                    acc_wait = max(0.0, 60.0 - (now - acc_q[0]))
+                acc_overflow = len(acc_q) + cost - spec.account_rpm_limit
+                if acc_overflow > 0 and acc_q:
+                    acc_idx = min(acc_overflow - 1, len(acc_q) - 1)
+                    acc_wait = max(0.0, 60.0 - (now - acc_q[acc_idx]))
             mod_wait = 0.0
             if mod_q is not None:
                 self._prune(mod_q, now)
-                if len(mod_q) >= spec.model_rpm_limit and mod_q:
-                    mod_wait = max(0.0, 60.0 - (now - mod_q[0]))
+                mod_overflow = len(mod_q) + cost - spec.model_rpm_limit
+                if mod_overflow > 0 and mod_q:
+                    mod_idx = min(mod_overflow - 1, len(mod_q) - 1)
+                    mod_wait = max(0.0, 60.0 - (now - mod_q[mod_idx]))
             return max(cooldown_wait, acc_wait, mod_wait)
 
     async def is_daily_exhausted(self, spec: ModelSpec) -> bool:

@@ -324,3 +324,89 @@ async def test_aggregate_report_node_deduplicates_findings_safely() -> None:
     report = result["final_report"]
     assert report["verification_status"] == "failed"
     assert len(report["verified_failures"]) == 2
+
+
+def test_codebase_extracts_path_filter_from_prompt() -> None:
+    assert codebase._extract_path_filter("Analyze the rag folder codes for bugs") == "rag"
+    assert codebase._extract_path_filter("Check backend/app/rag for security issues") == "backend/app/rag"
+    assert codebase._extract_path_filter("Inspect folder services") == "services"
+    assert codebase._extract_path_filter("Review the entire repo for bugs") is None
+    assert codebase._extract_path_filter("Check https://example.com/a/b") is None
+
+
+def test_fix_generator_preserves_static_finding_evidence_and_paths() -> None:
+    findings = [
+        {
+            "severity": "medium",
+            "category": "static_finding",
+            "title": "python_static reported failures",
+            "file_path": "",
+            "line_start": None,
+            "evidence": "backend/app/rag/chunker.py:37:1: E402 Module level import not at top of file",
+        }
+    ]
+    compact = fix_generator._compact_findings_for_prompt(findings)
+    assert compact[0]["category"] == "static_finding"
+    assert "chunker.py:37:1: E402" in compact[0]["evidence"]
+
+    extracted = fix_generator._extract_paths_from_findings(findings)
+    assert extracted == {"backend/app/rag/chunker.py"}
+
+
+@pytest.mark.asyncio
+async def test_documentation_node_generates_summary_doc_when_llm_returns_no_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.mcp.patch_applier import apply_file_patch, parse_unified_diff
+
+    monkeypatch.setattr(
+        documentation,
+        "invoke_chat",
+        AsyncMock(return_value=(PatchOutput(status="no_changes", unified_diff=""), {})),
+    )
+    code_diff = (
+        "--- a/frontend/src/components/Navbar.jsx\n"
+        "+++ b/frontend/src/components/Navbar.jsx\n"
+        "@@ -3,3 +3,3 @@\n"
+        "-  onNewVideo,\n"
+        "+  onNewVideo = () => {},\n"
+    )
+    res = await documentation.documentation_node(
+        {
+            "run_id": "375ce133-847c-483b-a4f1-780a18f7c95c",
+            "user_request": "Fix missing default callback prop in Navbar",
+            "retrieved_context_summary": "export default function Navbar({ onNewVideo }) {}",
+            "proposed_patch_diff": code_diff,
+            "findings": [
+                {
+                    "severity": "medium",
+                    "category": "static_finding",
+                    "title": "ruff E402 in chunker.py",
+                    "file_path": "backend/app/rag/chunker.py",
+                    "line_start": 37,
+                    "evidence": "Module level import not at top of file",
+                }
+            ],
+            "test_summary": {
+                "verification_status": "passed",
+                "executed": 2,
+                "passed": 2,
+                "failed": 0,
+                "skipped": 1,
+            },
+            "execution_limitations": ["CrossHair skipped."],
+        }
+    )
+    assert res["doc_patch_status"] == "patch_generated"
+    patches = parse_unified_diff(res["doc_patch_diff"])
+    assert len(patches) == 1
+    assert patches[0].is_new_file is True
+    assert patches[0].file_path == "docs/devpilot-run-375ce133.md"
+    rendered = apply_file_patch("", patches[0])
+    assert "# DevPilot AI Change Summary" in rendered
+    assert "What Was Found" in rendered
+    assert "ruff E402 in chunker.py" in rendered
+    assert "What Changed" in rendered
+    assert "frontend/src/components/Navbar.jsx" in rendered
+    assert "Verification Summary" in rendered
+    assert "CrossHair skipped." in rendered

@@ -635,3 +635,10 @@ async def test_cancelled_run_short_circuits_after_static_scan_and_in_agents(
     assert await code_review.code_review_node(state) == {}
     assert await fix_generator.fix_generator_node(state) == {}
     assert invoke_spy.await_count == 0
+
+
+def test_route_after_confirm_pr_supports_code_only_skip_docs() -> None:
+    assert main_graph._route_after_confirm_pr({"doc_pr_consent": "rejected", "include_docs": True}) == main_graph.END
+    assert main_graph._route_after_confirm_pr({"doc_pr_consent": "approved", "include_docs": True}) == "documentation_node"
+    assert main_graph._route_after_confirm_pr({"doc_pr_consent": "approved", "include_docs": False}) == "human_approval"
+    assert main_graph._route_after_confirm_pr({"doc_pr_consent": "approved"}) == "documentation_node"

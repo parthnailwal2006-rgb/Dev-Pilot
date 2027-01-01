@@ -101,6 +101,23 @@ def test_interpret_completed_job_handles_benign_skips_honestly() -> None:
     assert outcome3 == "skipped"
     assert info3 is not None and "CrossHair skipped" in info3["limitation"]
 
+    outcome4, info4 = _interpret_completed_job(
+        "j4",
+        "python_test",
+        {
+            "exit_code": 2,
+            "stdout": (
+                "ModuleNotFoundError: No module named 'fastapi'\n"
+                "ERROR backend/tests/test_youtube.py\n"
+                "Interrupted: 1 error during collection"
+            ),
+        },
+        1,
+    )
+    assert outcome4 == "skipped"
+    assert info4 is not None and "fastapi" in info4["limitation"]
+    assert "offline sandbox" in info4["limitation"]
+
 
 def test_build_unified_diff_from_edits_is_deterministic_and_strict() -> None:
     from app.agents.schemas import FileEdit

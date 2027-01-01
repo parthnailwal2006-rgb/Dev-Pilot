@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     # Bounded wall-clock retry budget and per-request timeout for LLM/embedding invocations
     llm_max_retry_seconds: float = Field(default=60.0, gt=0)
     llm_request_timeout_seconds: float = Field(default=60.0, gt=0)
+    # Embeddings run in background indexing with no fallback provider; pace under Gemini's 100/min free-tier cap.
+    embedding_max_retry_seconds: float = Field(default=300.0, gt=0)
+    embedding_rpm_limit: int = Field(default=90, ge=1)
 
     # Auth & Session (single-user allowlist)
     session_secret: str = Field(min_length=1)

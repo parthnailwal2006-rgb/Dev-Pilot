@@ -100,6 +100,45 @@ describe("Critical Frontend Flows", () => {
     );
   });
 
+  it("RunDetailPage does not auto-redirect when completed run has no PR", async () => {
+    vi.useFakeTimers();
+    try {
+      httpClient.apiRequest.mockImplementation((path) => {
+        if (path === "/api/auth/me") return Promise.resolve({ github_login: "parth" });
+        if (path === "/api/runs/run-no-pr") {
+          return Promise.resolve({
+            id: "run-no-pr",
+            repo_id: "repo-1",
+            status: "completed",
+            prompt: "Inspect repo",
+            pr_url: null,
+          });
+        }
+        return Promise.resolve(null);
+      });
+
+      renderWithRouter(
+        <Routes>
+          <Route path="/runs/:runId" element={<RunDetailPage />} />
+          <Route path="/runs/new" element={<div>NEW_TASK_PAGE</div>} />
+        </Routes>,
+        ["/runs/run-no-pr"]
+      );
+
+      await vi.waitFor(() => {
+        expect(screen.getByText(/Inspect repo/i)).toBeInTheDocument();
+      });
+
+      emitWs({ type: "run.completed", run_id: "run-no-pr", status: "completed" });
+      await vi.advanceTimersByTimeAsync(2000);
+
+      expect(screen.getByText(/Inspect repo/i)).toBeInTheDocument();
+      expect(screen.queryByText("NEW_TASK_PAGE")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ApprovalPage executes Step 1 (confirm_pr) and Step 2 (pr_approval) HITL flows", async () => {
     const calls = [];
     httpClient.apiRequest.mockImplementation((path, options) => {
@@ -122,15 +161,46 @@ describe("Critical Frontend Flows", () => {
       ["/runs/run-hitl-1/approval?stage=confirm_pr"]
     );
 
-    expect(await screen.findByText(/Step 1 of 2: Documentation & PR Confirmation/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Step 1 of 2: Choose PR Preparation/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Code-Only PR \(Skip Docs\)/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Comment \(optional\)/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Generate Docs & Prepare PR/i }));
 
     await waitFor(() => {
       const postCall = calls.find((c) => c.method === "POST" && c.path === "/api/runs/run-hitl-1/approval");
       expect(postCall).toBeTruthy();
-      expect(JSON.parse(postCall.body)).toMatchObject({ decision: "approve", stage: "confirm_pr" });
+      expect(JSON.parse(postCall.body)).toMatchObject({
+        decision: "approve",
+        stage: "confirm_pr",
+        include_docs: true,
+      });
+      // Stays on approval page preparing Step 2 instead of bouncing back to Run Details.
+      expect(screen.getByText(/Preparing Step 2 of 2: Final Diff Review/i)).toBeInTheDocument();
+      expect(screen.queryByText("Run Detail Redirect")).not.toBeInTheDocument();
     });
     unmount();
+
+    // Verify Code-Only PR button sends include_docs: false
+    calls.length = 0;
+    const { unmount: unmountCodeOnly } = renderWithRouter(
+      <Routes>
+        <Route path="/runs/:runId/approval" element={<ApprovalPage />} />
+        <Route path="/runs/:runId" element={<div>Run Detail Redirect</div>} />
+      </Routes>,
+      ["/runs/run-hitl-1/approval?stage=confirm_pr"]
+    );
+    expect(await screen.findByText(/Step 1 of 2: Choose PR Preparation/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Code-Only PR \(Skip Docs\)/i }));
+    await waitFor(() => {
+      const postCall = calls.find((c) => c.method === "POST" && c.path === "/api/runs/run-hitl-1/approval");
+      expect(postCall).toBeTruthy();
+      expect(JSON.parse(postCall.body)).toMatchObject({
+        decision: "approve",
+        stage: "confirm_pr",
+        include_docs: false,
+      });
+    });
+    unmountCodeOnly();
 
     calls.length = 0;
     httpClient.apiRequest.mockImplementation((path, options) => {

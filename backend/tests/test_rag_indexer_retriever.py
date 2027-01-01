@@ -244,3 +244,19 @@ async def test_hybrid_search_handles_empty_embedding_list_gracefully():
     assert [r["id"] for r in results] == ["chunk-lex"]
     assert results[0]["lexical_rank"] == 1
     assert results[0]["semantic_rank"] is None
+
+
+def test_build_path_filter_sql_escapes_wildcards_and_rejects_traversal() -> None:
+    from app.rag.retriever import _build_path_filter_sql
+
+    sql, params = _build_path_filter_sql("backend/app/rag")
+    assert "ILIKE" in sql
+    assert params == ("%/backend/app/rag/%", "backend/app/rag/%", "%/backend/app/rag")
+
+    sql2, params2 = _build_path_filter_sql("my_dir%1")
+    assert params2 == ("%/my\\_dir\\%1/%", "my\\_dir\\%1/%", "%/my\\_dir\\%1")
+    assert "ESCAPE" in sql2
+
+    assert _build_path_filter_sql("../secret") == ("", ())
+    assert _build_path_filter_sql("has spaces") == ("", ())
+    assert _build_path_filter_sql(None) == ("", ())

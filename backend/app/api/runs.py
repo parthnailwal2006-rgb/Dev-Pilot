@@ -163,6 +163,7 @@ class CreateRunRequest(BaseModel):
 class ApprovalDecisionRequest(BaseModel):
     decision: Literal["approve", "reject"]
     stage: Literal["confirm_pr", "pr_approval"] = "pr_approval"
+    include_docs: bool = True
     branch_name: str | None = Field(default=None, max_length=100)
     pr_title: str | None = Field(default=None, max_length=120)
     comment: str | None = Field(default=None, max_length=500)
@@ -318,6 +319,7 @@ async def _resume_run(
     stage: str = "pr_approval",
     *,
     user_id: str,
+    include_docs: bool = True,
 ) -> None:
     config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 25}
     try:
@@ -325,7 +327,7 @@ async def _resume_run(
             graph = get_compiled_graph()
             result, has_interrupt = await _stream_graph_and_get_state(
                 graph,
-                Command(resume={"decision": decision, "stage": stage}),
+                Command(resume={"decision": decision, "stage": stage, "include_docs": include_docs}),
                 config,
                 run_id,
                 user_id=user_id,
@@ -653,8 +655,21 @@ async def decide_approval(
             )
             if await cur.fetchone() is None:
                 raise AppError("INVALID_STAGE", "Run is no longer awaiting PR/doc confirmation.", 409)
-        background_tasks.add_task(_resume_run, run_id_str, str(thread_id), body.decision, "confirm_pr", user_id=user_id)
-        return {"run_id": run_id_str, "stage": "confirm_pr", "doc_pr_consent": "approved" if body.decision == "approve" else "rejected"}
+        background_tasks.add_task(
+            _resume_run,
+            run_id_str,
+            str(thread_id),
+            body.decision,
+            "confirm_pr",
+            user_id=user_id,
+            include_docs=body.include_docs,
+        )
+        return {
+            "run_id": run_id_str,
+            "stage": "confirm_pr",
+            "doc_pr_consent": "approved" if body.decision == "approve" else "rejected",
+            "include_docs": body.decision == "approve" and body.include_docs,
+        }
 
     # Step 2 (or single-step when include_docs=False): authoritative PR approval
     if run_status != "awaiting_approval":

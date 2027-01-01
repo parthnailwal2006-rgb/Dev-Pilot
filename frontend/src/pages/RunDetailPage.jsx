@@ -159,13 +159,15 @@ export default function RunDetailPage() {
             });
             loadRun().then((data) => {
               const targetRepoId = data?.repo_id || repoIdRef.current;
-              if (targetRepoId) {
+              // Only redirect back to New Task after a PR was actually created.
+              // Otherwise keep the user on Run Details so they can inspect findings/limitations.
+              if (data?.pr_url && targetRepoId) {
                 if (redirectTimerRef.current !== null) {
                   clearTimeout(redirectTimerRef.current);
                 }
                 redirectTimerRef.current = setTimeout(() => {
                   navigate(`/runs/new?repoId=${encodeURIComponent(targetRepoId)}`, {
-                    state: { lastPrUrl: data?.pr_url || null, lastRunId: runId },
+                    state: { lastPrUrl: data.pr_url, lastRunId: runId },
                   });
                 }, 1500);
               }

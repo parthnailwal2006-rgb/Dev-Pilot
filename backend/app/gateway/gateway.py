@@ -20,6 +20,10 @@ from app.gateway.registry import ModelSpec, select_candidates
 logger = logging.getLogger("devpilot.gateway")
 EMBEDDING_DIMENSION = 768
 RETRY_DELAYS = (30.0, 60.0, 120.0, 240.0)
+_RETRY_IN_RE = re.compile(
+    r"(?:retry\s+in\s+|retry_delay\s*\{\s*seconds:\s*)(\d+(?:\.\d+)?)\s*s?",
+    re.IGNORECASE,
+)
 _MAX_CACHED_CLIENTS = 32
 _client_cache: dict[tuple[str, str, float, str], Any] = {}
 _embedder_cache: dict[tuple[str, str], GoogleGenerativeAIEmbeddings] = {}
@@ -144,6 +148,10 @@ def _classify_error(exc: Exception) -> tuple[str, float | None]:
             raw = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
             if raw and raw.isdigit():
                 retry_after = float(raw)
+        if retry_after is None:
+            match = _RETRY_IN_RE.search(msg)
+            if match:
+                retry_after = max(0.0, min(float(match.group(1)), 3600.0))
         return "rate_limit", retry_after
     return "transient", None
 
@@ -294,35 +302,23 @@ async def invoke_chat(
     raise AppError("LLM_EXHAUSTED", "All configured LLM providers failed or hit rate limits.", 503) from last_error
 
 
-async def embed_texts(texts: list[str]) -> list[list[float]]:
-    """Generate vector embeddings via Gemini through the shared rate limiter and error envelope."""
-    if not texts:
-        return []
-    if not settings.gemini_api_key:
-        raise AppError("MISSING_GEMINI_KEY", "GEMINI_API_KEY is required for embeddings.", 503)
-
-    model_name = settings.gemini_embedding_model.removeprefix("models/")
-    spec = ModelSpec(
-        provider="gemini",
-        model_id=model_name,
-        role_tier="embedding",
-        capabilities=frozenset({"embedding"}),
-        account_group="gemini",
-        account_rpm_limit=100,
-        model_rpm_limit=100,
-        priority=100,
-    )
-    embedder = _build_embedder(model_name, settings.gemini_api_key)
-
+async def _embed_batch(
+    embedder: GoogleGenerativeAIEmbeddings,
+    spec: ModelSpec,
+    batch: list[str],
+) -> list[list[float]]:
+    """Embed one batch (size <= spec.model_rpm_limit) with pacing, gRPC retry hints, and dedicated budget."""
     last_error: Exception | None = None
-    deadline = time.monotonic() + settings.llm_max_retry_seconds
-    for retry_idx in range(len(RETRY_DELAYS) + 1):
+    deadline = time.monotonic() + settings.embedding_max_retry_seconds
+    error_attempt = 0
+
+    while True:
         if await rate_limiter.is_daily_exhausted(spec):
             raise AppError("EMBEDDING_QUOTA_EXHAUSTED", "Daily Gemini embedding quota exhausted.", 503)
-        if await rate_limiter.can_attempt(spec):
+        if await rate_limiter.can_attempt(spec, count=len(batch)):
             try:
                 vectors = await asyncio.wait_for(
-                    embedder.aembed_documents(texts, output_dimensionality=EMBEDDING_DIMENSION),
+                    embedder.aembed_documents(batch, output_dimensionality=EMBEDDING_DIMENSION),
                     timeout=settings.llm_request_timeout_seconds,
                 )
                 await rate_limiter.record_usage(spec, tokens=0)
@@ -341,17 +337,73 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
                 cooldown = (
                     retry_after
                     if retry_after is not None
-                    else RETRY_DELAYS[min(retry_idx, len(RETRY_DELAYS) - 1)]
+                    else RETRY_DELAYS[min(error_attempt, len(RETRY_DELAYS) - 1)]
                 )
                 wait_s = cooldown + _jitter()
                 await rate_limiter.mark_cooldown(spec, wait_s)
+                error_attempt += 1
+                if error_attempt > len(RETRY_DELAYS):
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    logger.warning(
+                        "Embedding retry budget (%.1fs) exhausted; failing fast",
+                        settings.embedding_max_retry_seconds,
+                    )
+                    break
+                sleep_s = min(wait_s, remaining)
+                logger.info(
+                    "Embedding %s; waiting %.1fs before retry %d/%d",
+                    kind,
+                    sleep_s,
+                    error_attempt,
+                    len(RETRY_DELAYS),
+                )
+                await asyncio.sleep(sleep_s)
         else:
-            wait_s = RETRY_DELAYS[min(retry_idx, len(RETRY_DELAYS) - 1)] + _jitter()
-        if retry_idx < len(RETRY_DELAYS):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                logger.warning("Embedding retry budget (%.1fs) exhausted; failing fast", settings.llm_max_retry_seconds)
+                logger.warning(
+                    "Embedding pacing/retry budget (%.1fs) exhausted; failing fast",
+                    settings.embedding_max_retry_seconds,
+                )
                 break
-            await asyncio.sleep(min(wait_s, remaining))
+            earliest = await rate_limiter.seconds_until_available(spec, count=len(batch))
+            sleep_s = min(max(1.0, earliest) + _jitter(0.25, 1.0), remaining)
+            logger.info(
+                "Pacing Gemini embeddings (%d chunks, limit=%d/min); waiting %.1fs",
+                len(batch),
+                spec.model_rpm_limit,
+                sleep_s,
+            )
+            await asyncio.sleep(sleep_s)
 
     raise AppError("EMBEDDING_EXHAUSTED", "Gemini embedding failed after retries.", 503) from last_error
+
+
+async def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Generate vector embeddings via Gemini through the shared rate limiter and error envelope."""
+    if not texts:
+        return []
+    if not settings.gemini_api_key:
+        raise AppError("MISSING_GEMINI_KEY", "GEMINI_API_KEY is required for embeddings.", 503)
+
+    rpm_limit = settings.embedding_rpm_limit
+    model_name = settings.gemini_embedding_model.removeprefix("models/")
+    spec = ModelSpec(
+        provider="gemini",
+        model_id=model_name,
+        role_tier="embedding",
+        capabilities=frozenset({"embedding"}),
+        account_group="gemini",
+        account_rpm_limit=rpm_limit,
+        model_rpm_limit=rpm_limit,
+        priority=100,
+    )
+    embedder = _build_embedder(model_name, settings.gemini_api_key)
+
+    all_vectors: list[list[float]] = []
+    for i in range(0, len(texts), rpm_limit):
+        sub_batch = texts[i : i + rpm_limit]
+        all_vectors.extend(await _embed_batch(embedder, spec, sub_batch))
+    return all_vectors

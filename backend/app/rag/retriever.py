@@ -15,15 +15,37 @@ LEXICAL_WEIGHT = 1.0
 SEMANTIC_WEIGHT = 1.0
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _build_path_filter_sql(path_filter: str | None) -> tuple[str, tuple[str, ...]]:
+    """Build a parameterized SQL clause restricting results to a folder or file path."""
+    if not path_filter:
+        return "", ()
+    clean = path_filter.strip().replace("\\", "/").strip("/")
+    if not clean or ".." in clean.split("/") or any(ch.isspace() for ch in clean):
+        return "", ()
+    escaped = _escape_like(clean)
+    clause = (
+        " AND (c.file_path ILIKE %s ESCAPE '\\'"
+        " OR c.file_path ILIKE %s ESCAPE '\\'"
+        " OR c.file_path ILIKE %s ESCAPE '\\')"
+    )
+    return clause, (f"%/{escaped}/%", f"{escaped}/%", f"%/{escaped}")
+
+
 async def hybrid_search(
     repo_id: str,
     query: str,
     symbol_hint: str | None = None,
     top_k: int = 8,
+    path_filter: str | None = None,
 ) -> list[dict]:
     """Run 3-way hybrid search (exact symbol, tsvector lexical, pgvector cosine) merged via RRF.
 
     Note: ``symbol_hint`` performs case-insensitive exact identifier matching.
+    ``path_filter`` optionally scopes retrieval to a repo folder or relative path.
     """
     if not 1 <= top_k <= MAX_TOP_K:
         raise ValueError(f"top_k must be between 1 and {MAX_TOP_K}")
@@ -31,6 +53,8 @@ async def hybrid_search(
     has_symbol = bool(symbol_hint and symbol_hint.strip())
     if not has_query and not has_symbol:
         return []
+
+    path_sql, path_params = _build_path_filter_sql(path_filter)
 
     vec_str: str | None = None
     if has_query:
@@ -74,23 +98,23 @@ async def hybrid_search(
     async with get_pool().connection() as conn, conn.cursor() as cur:
             if symbol_hint and symbol_hint.strip():
                 await cur.execute(
-                    """
+                    f"""
                     SELECT c.id, c.file_path, c.language, c.symbol_name, c.start_line, c.end_line, c.content
                     FROM code_chunks c
                     JOIN repositories r ON r.id = c.repo_id
                     WHERE c.repo_id = %s
                       AND c.generation_id = r.active_generation_id
-                      AND lower(c.symbol_name) = lower(%s)
+                      AND lower(c.symbol_name) = lower(%s){path_sql}
                     ORDER BY c.file_path ASC, c.start_line ASC, c.id ASC
                     LIMIT %s;
                     """,
-                    (repo_id, symbol_hint.strip(), top_k),
+                    (repo_id, symbol_hint.strip(), *path_params, top_k),
                 )
                 add_rank(await cur.fetchall(), weight=SYMBOL_WEIGHT, strategy="symbol")
 
             if has_query:
                 await cur.execute(
-                    """
+                    f"""
                     WITH q AS (SELECT plainto_tsquery('english', %s) AS tsq)
                     SELECT c.id, c.file_path, c.language, c.symbol_name, c.start_line, c.end_line, c.content
                     FROM code_chunks c
@@ -98,28 +122,28 @@ async def hybrid_search(
                     CROSS JOIN q
                     WHERE c.repo_id = %s
                       AND c.generation_id = r.active_generation_id
-                      AND c.search_vector @@ q.tsq
+                      AND c.search_vector @@ q.tsq{path_sql}
                     ORDER BY ts_rank(c.search_vector, q.tsq) DESC, c.id ASC
                     LIMIT %s;
                     """,
-                    (query, repo_id, top_k),
+                    (query, repo_id, *path_params, top_k),
                 )
                 add_rank(await cur.fetchall(), weight=LEXICAL_WEIGHT, strategy="lexical")
 
                 if vec_str is not None:
                     await cur.execute(
-                        """
+                        f"""
                         SELECT c.id, c.file_path, c.language, c.symbol_name, c.start_line, c.end_line, c.content
                         FROM code_chunks c
                         JOIN repositories r ON r.id = c.repo_id
                         WHERE c.repo_id = %s
                           AND c.generation_id = r.active_generation_id
                           AND c.embedding IS NOT NULL
-                          AND c.embedding_model = %s
+                          AND c.embedding_model = %s{path_sql}
                         ORDER BY c.embedding <=> %s::vector ASC, c.id ASC
                         LIMIT %s;
                         """,
-                        (repo_id, embedding_model, vec_str, top_k),
+                        (repo_id, embedding_model, *path_params, vec_str, top_k),
                     )
                     add_rank(await cur.fetchall(), weight=SEMANTIC_WEIGHT, strategy="semantic")
 

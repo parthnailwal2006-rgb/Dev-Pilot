@@ -15,6 +15,10 @@ MAX_TESTING_ITERS = 3
 POLL_MAX_ATTEMPTS = 60
 POLL_INTERVAL_SECONDS = 2.0
 FALLBACK_POLL_INTERVAL_SECONDS = 10.0
+_MISSING_MODULE_RE = re.compile(
+    r"modulenotfounderror:\s+no module named ['\"]([^'\"]+)['\"]",
+    re.IGNORECASE,
+)
 
 # In-process wake-up events signaled by /api/runner/jobs/{job_id}/result and /cancel
 # so polling loops wake immediately instead of burning Neon queries every 2s.
@@ -147,6 +151,16 @@ def _interpret_completed_job(
             return "skipped", {
                 "limitation": "No pytest tests were collected; dynamic test verification was skipped."
             }
+        if job_type == "python_test" and exit_code == 2 and "during collection" in combined_err:
+            missing_match = _MISSING_MODULE_RE.search(combined_err)
+            if missing_match:
+                missing_mod = missing_match.group(1)
+                return "skipped", {
+                    "limitation": (
+                        f"pytest skipped during collection: module '{missing_mod}' is not installed "
+                        "in the offline sandbox."
+                    )
+                }
         if job_type == "js_static" and exit_code == 2 and "couldn't find an eslint.config" in combined_err:
             return "skipped", {
                 "limitation": "ESLint skipped: target repository does not provide an eslint.config file."

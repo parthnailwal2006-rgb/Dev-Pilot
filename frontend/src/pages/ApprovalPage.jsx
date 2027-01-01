@@ -1,14 +1,16 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { Check, X } from "lucide-react";
+import { Check, Code2, X } from "lucide-react";
 import toast from "react-hot-toast";
 import Layout from "../components/Layout";
 import DiffViewer, { MAX_DIFF_LINES } from "../components/DiffViewer";
 import { apiRequest } from "../api/httpClient";
 
+const STEP2_POLL_INTERVAL_MS = 1500;
+
 export default function ApprovalPage() {
   const { runId } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const [runStatus, setRunStatus] = useState(null);
   const [approval, setApproval] = useState(null);
@@ -17,12 +19,15 @@ export default function ApprovalPage() {
   const [comment, setComment] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [preparingStep2, setPreparingStep2] = useState(false);
+  const [preparingWithDocs, setPreparingWithDocs] = useState(true);
   const [error, setError] = useState(null);
   const [confirmFullDiffReviewed, setConfirmFullDiffReviewed] = useState(false);
 
   const stageHint = searchParams.get("stage");
   const isDocConsentStage =
-    runStatus !== null ? runStatus === "awaiting_doc_consent" : stageHint === "confirm_pr";
+    !preparingStep2 &&
+    (runStatus !== null ? runStatus === "awaiting_doc_consent" : stageHint === "confirm_pr");
 
   useEffect(() => {
     let active = true;
@@ -32,6 +37,7 @@ export default function ApprovalPage() {
       setBranchName("");
       setPrTitle("");
       setComment("");
+      setPreparingStep2(false);
       setConfirmFullDiffReviewed(false);
       setLoading(true);
       setError(null);
@@ -58,9 +64,57 @@ export default function ApprovalPage() {
       }
     })();
     return () => { active = false; };
-  }, [runId, stageHint]);
+  }, [runId]);
 
-  async function submitDecision(decision) {
+  useEffect(() => {
+    if (!preparingStep2) return undefined;
+    let active = true;
+    let inFlight = false;
+
+    async function pollForStep2() {
+      if (!active || inFlight) return;
+      inFlight = true;
+      try {
+        const runData = await apiRequest(`/api/runs/${runId}`);
+        if (!active || !runData) return;
+        const status = runData.status;
+        if (status === "awaiting_approval") {
+          const data = await apiRequest(`/api/runs/${runId}/approval`);
+          if (!active) return;
+          setRunStatus("awaiting_approval");
+          setApproval(data);
+          setBranchName(data?.proposed_branch || "");
+          setPrTitle(data?.proposed_pr_title || "");
+          setComment("");
+          setConfirmFullDiffReviewed(false);
+          setPreparingStep2(false);
+          setSearchParams({}, { replace: true });
+          toast.success("Ready for final diff review!", { id: `step2-ready-${runId}` });
+          return;
+        }
+        if (status === "failed" || status === "cancelled" || status === "completed") {
+          setPreparingStep2(false);
+          if (status === "failed") {
+            toast.error("Failed while preparing the PR.", { id: `step2-fail-${runId}` });
+          }
+          navigate(`/runs/${runId}`);
+        }
+      } catch {
+        // Transient polling error; keep waiting for next tick.
+      } finally {
+        inFlight = false;
+      }
+    }
+
+    pollForStep2();
+    const timer = setInterval(pollForStep2, STEP2_POLL_INTERVAL_MS);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [preparingStep2, runId, navigate, setSearchParams]);
+
+  async function submitDecision(decision, includeDocs = true) {
     if (!approval) return;
     setError(null);
     if (!isDocConsentStage && decision === "approve" && (!branchName.trim() || !prTitle.trim())) {
@@ -73,8 +127,10 @@ export default function ApprovalPage() {
     const toastId = toast.loading(
       isDocConsentStage
         ? decision === "approve"
-          ? "Confirming documentation & PR preparation..."
-          : "Skipping documentation & finishing run..."
+          ? includeDocs
+            ? "Generating documentation & preparing PR..."
+            : "Preparing code-only PR (skipping docs)..."
+          : "Skipping PR & finishing run..."
         : decision === "approve"
           ? "Approving & creating PR..."
           : "Rejecting proposed changes..."
@@ -84,7 +140,7 @@ export default function ApprovalPage() {
         ? {
             decision,
             stage: "confirm_pr",
-            comment: comment.trim() || undefined,
+            include_docs: includeDocs,
           }
         : {
             decision,
@@ -97,11 +153,24 @@ export default function ApprovalPage() {
         method: "POST",
         body: JSON.stringify(payload),
       });
+
+      if (isDocConsentStage && decision === "approve") {
+        // Stay on this page and poll cleanly until Step 2 diff review is ready (no bounce-back).
+        setPreparingWithDocs(includeDocs);
+        setRunStatus("running");
+        setPreparingStep2(true);
+        toast.success(
+          includeDocs
+            ? "Generating docs... final review will appear here shortly."
+            : "Skipping docs... final diff review will appear here shortly.",
+          { id: toastId }
+        );
+        return;
+      }
+
       toast.success(
         isDocConsentStage
-          ? decision === "approve"
-            ? "Confirmed! Generating docs and preparing PR."
-            : "Docs and PR skipped."
+          ? "PR skipped."
           : decision === "approve"
             ? "Approved! Resuming workflow to create PR."
             : "Changes rejected.",
@@ -127,7 +196,7 @@ export default function ApprovalPage() {
         <div>
           <h1 style={{ margin: 0 }}>Human Approval Gate</h1>
           <p className="muted" style={{ margin: "4px 0 0" }}>
-            Nothing is written to GitHub until you click Approve. DevPilot never pushes directly to <code>main</code>.
+            Nothing is written to GitHub until you approve Step 2. DevPilot never pushes directly to <code>main</code>.
           </p>
         </div>
 
@@ -135,49 +204,61 @@ export default function ApprovalPage() {
 
         {loading ? (
           <div className="card muted">Loading proposed changes...</div>
+        ) : preparingStep2 ? (
+          <div className="card stack">
+            <div className="space-between">
+              <strong>Preparing Step 2 of 2: Final Diff Review</strong>
+              <span className="badge badge-hypothesis">running</span>
+            </div>
+            <p className="muted" style={{ margin: 0 }}>
+              {preparingWithDocs
+                ? "Generating documentation updates and validating the final patch against GitHub HEAD. Your final approval screen will open automatically right here..."
+                : "Skipping documentation (0 doc LLM calls) and validating the code patch against GitHub HEAD. Your final approval screen will open automatically right here..."}
+            </p>
+          </div>
         ) : !approval ? (
           <div className="card muted">No pending approval found for this run.</div>
         ) : isDocConsentStage ? (
           <>
             <div className="card stack">
               <div className="space-between">
-                <strong>Step 1 of 2: Documentation &amp; PR Confirmation</strong>
+                <strong>Step 1 of 2: Choose PR Preparation</strong>
                 <span className="badge badge-static">Status: {runStatus || "awaiting_doc_consent"}</span>
               </div>
               <p className="muted" style={{ margin: 0 }}>
-                Your report and code fix are ready. Confirm whether DevPilot should generate documentation
-                updates and prepare a Pull Request for your final review.
+                Your report and code fix are ready. Choose whether DevPilot should generate documentation
+                updates (1 fast LLM call) before your final diff review, skip docs for a code-only PR,
+                or finish without creating a PR.
               </p>
-              <label>
-                <strong>Comment (optional)</strong>
-                <textarea
-                  className="textarea"
-                  rows={2}
-                  value={comment}
-                  onChange={(e) => setComment(e.target.value)}
-                  disabled={submitting}
-                />
-              </label>
             </div>
 
-            <div className="row">
+            <div className="row" style={{ flexWrap: "wrap" }}>
               <button
                 type="button"
                 className="btn btn-success"
                 disabled={submitting}
-                onClick={() => submitDecision("approve")}
+                onClick={() => submitDecision("approve", true)}
               >
                 <Check size={16} />
                 {submitting ? "Submitting..." : "Generate Docs & Prepare PR"}
               </button>
               <button
                 type="button"
+                className="btn btn-primary"
+                disabled={submitting}
+                onClick={() => submitDecision("approve", false)}
+              >
+                <Code2 size={16} />
+                Code-Only PR (Skip Docs)
+              </button>
+              <button
+                type="button"
                 className="btn btn-danger"
                 disabled={submitting}
-                onClick={() => submitDecision("reject")}
+                onClick={() => submitDecision("reject", false)}
               >
                 <X size={16} />
-                Skip Docs &amp; Finish
+                Skip PR &amp; Finish
               </button>
             </div>
           </>
@@ -185,7 +266,7 @@ export default function ApprovalPage() {
           <>
             <div className="card stack">
               <div className="space-between">
-                <strong>Proposed Branch &amp; PR Metadata</strong>
+                <strong>Step 2 of 2: Final Diff Review &amp; PR Approval</strong>
                 <span className="badge badge-static">Status: {approval.approval_status}</span>
               </div>
               <label>

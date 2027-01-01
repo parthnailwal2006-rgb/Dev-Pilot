@@ -16,5 +16,8 @@ RUN npm install --global --no-audit --no-fund \
     vitest@2.1.8 \
     && npm cache clean --force
 
+COPY docker/eslint.config.mjs /opt/eslint.config.mjs
+RUN chmod 444 /opt/eslint.config.mjs
+
 USER 1000:1000
 WORKDIR /workspace

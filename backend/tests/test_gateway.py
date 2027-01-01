@@ -498,3 +498,120 @@ def test_embedder_client_is_cached_and_cleared():
         e3 = gateway._build_embedder("text-embedding-004", "key-a")
         assert e3 is not e1
         assert mock_cls.call_count == 2
+
+
+def test_classify_error_parses_gemini_grpc_retry_delay():
+    from app.gateway import gateway
+
+    grpc_msg = (
+        "429 You exceeded your current quota. "
+        "Please retry in 47.671218998s. retry_delay { seconds: 47 }"
+    )
+    kind, retry_after = gateway._classify_error(Exception(grpc_msg))
+    assert kind == "rate_limit"
+    assert retry_after == pytest.approx(47.671218998)
+
+    proto_only = "429 RESOURCE_EXHAUSTED retry_delay {\n  seconds: 19\n}"
+    kind2, retry_after2 = gateway._classify_error(Exception(proto_only))
+    assert kind2 == "rate_limit"
+    assert retry_after2 == pytest.approx(19.0)
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_counts_embedding_chunk_batches():
+    spec = ModelSpec(
+        provider="gemini",
+        model_id="gemini-embedding-2",
+        role_tier="embedding",
+        capabilities=frozenset({"embedding"}),
+        account_group="gemini",
+        account_rpm_limit=90,
+        model_rpm_limit=90,
+        priority=100,
+    )
+    limiter = HierarchicalRateLimiter()
+
+    assert await limiter.can_attempt(spec, count=32) is True
+    assert await limiter.can_attempt(spec, count=32) is True
+    # 64 + 32 = 96 > 90 -> denied with non-zero wait time until oldest hits age out.
+    assert await limiter.can_attempt(spec, count=32) is False
+    wait = await limiter.seconds_until_available(spec, count=32)
+    assert 55.0 <= wait <= 60.5
+    # Smaller batch that fits (64 + 26 = 90) is still allowed immediately.
+    assert await limiter.can_attempt(spec, count=26) is True
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_paces_and_splits_batches_over_rpm_limit():
+    from app.core.errors import AppError
+    from app.gateway import gateway
+
+    limiter = HierarchicalRateLimiter()
+    limiter.is_daily_exhausted = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    limiter.record_usage = AsyncMock()  # type: ignore[method-assign]
+
+    async def _fake_embed(texts, output_dimensionality=768):
+        return [[float(output_dimensionality)] for _ in texts]
+
+    embedder = MagicMock()
+    embedder.aembed_documents = AsyncMock(side_effect=_fake_embed)
+    fake_now = [100.0]
+
+    async def _fake_sleep(seconds: float) -> None:
+        fake_now[0] += seconds
+
+    with (
+        patch("app.gateway.gateway.rate_limiter", limiter),
+        patch("app.gateway.gateway._build_embedder", return_value=embedder),
+        patch("app.gateway.gateway.settings.gemini_api_key", "fake-key"),
+        patch("app.gateway.gateway.settings.embedding_rpm_limit", 4),
+        patch("app.gateway.gateway.settings.embedding_max_retry_seconds", 10.0),
+        patch("app.gateway.gateway.time.monotonic", side_effect=lambda: fake_now[0]),
+        patch("app.gateway.rate_limiter.time.monotonic", side_effect=lambda: fake_now[0]),
+        patch("app.gateway.gateway.asyncio.sleep", side_effect=_fake_sleep) as sleep_mock,
+        pytest.raises(AppError) as exc_info,
+    ):
+        await gateway.embed_texts(["a", "b", "c", "d", "e"])
+
+    assert exc_info.value.code == "EMBEDDING_EXHAUSTED"
+    assert embedder.aembed_documents.await_count == 1
+    assert sleep_mock.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_waits_for_grpc_retry_delay_and_uses_dedicated_budget():
+    from app.gateway import gateway
+
+    limiter = HierarchicalRateLimiter()
+    limiter.is_daily_exhausted = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    limiter.record_usage = AsyncMock()  # type: ignore[method-assign]
+
+    embedder = MagicMock()
+    embedder.aembed_documents = AsyncMock(
+        side_effect=[
+            Exception("429 quota exceeded. Please retry in 47.5s."),
+            [[0.1] * 768, [0.2] * 768],
+        ]
+    )
+    fake_now = [200.0]
+
+    async def _fake_sleep(seconds: float) -> None:
+        fake_now[0] += seconds
+
+    with (
+        patch("app.gateway.gateway.rate_limiter", limiter),
+        patch("app.gateway.gateway._build_embedder", return_value=embedder),
+        patch("app.gateway.gateway.settings.gemini_api_key", "fake-key"),
+        patch("app.gateway.gateway.settings.llm_max_retry_seconds", 1.0),
+        patch("app.gateway.gateway.settings.embedding_max_retry_seconds", 300.0),
+        patch("app.gateway.gateway._jitter", return_value=0.5),
+        patch("app.gateway.gateway.time.monotonic", side_effect=lambda: fake_now[0]),
+        patch("app.gateway.rate_limiter.time.monotonic", side_effect=lambda: fake_now[0]),
+        patch("app.gateway.gateway.asyncio.sleep", side_effect=_fake_sleep) as sleep_mock,
+    ):
+        vectors = await gateway.embed_texts(["chunk1", "chunk2"])
+
+    assert len(vectors) == 2
+    assert embedder.aembed_documents.await_count == 2
+    # Must honor parsed 47.5s + 0.5s jitter, NOT truncate to llm_max_retry_seconds (1.0s)!
+    sleep_mock.assert_awaited_once_with(pytest.approx(48.0, abs=0.1))

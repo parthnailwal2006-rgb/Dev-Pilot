@@ -98,7 +98,18 @@ JOB_CONFIG: Final[dict[str, JobSpec]] = {
     "js_static": JobSpec(
         image_key="js",
         default_image="devpilot-js-runner:phase9",
-        command=("eslint", "/workspace"),
+        # Prefer the repository's own ESLint v9 flat config when present; otherwise
+        # fall back to DevPilot's offline default config baked into the image.
+        command=(
+            "sh",
+            "-c",
+            (
+                "if [ -f /workspace/eslint.config.js ] || [ -f /workspace/eslint.config.mjs ] "
+                "|| [ -f /workspace/eslint.config.cjs ]; then "
+                "exec eslint /workspace; "
+                "else exec eslint --config /opt/eslint.config.mjs /workspace; fi"
+            ),
+        ),
         memory_limit="1g",
     ),
     "js_test": JobSpec(

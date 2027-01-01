@@ -65,7 +65,11 @@ async def confirm_pr_node(state: DevPilotState) -> dict[str, Any]:
         }
     )
     wants_pr = isinstance(decision, dict) and decision.get("decision") == "approve"
-    return {"doc_pr_consent": "approved" if wants_pr else "rejected"}
+    include_docs = bool(decision.get("include_docs", True)) if isinstance(decision, dict) else True
+    return {
+        "doc_pr_consent": "approved" if wants_pr else "rejected",
+        "include_docs": wants_pr and include_docs,
+    }
 
 
 async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
@@ -88,8 +92,14 @@ async def human_approval_node(state: DevPilotState) -> dict[str, Any]:
 
     # LangGraph re-executes the node from line 1 when resuming from interrupt().
     # If the user already decided this approval in DB, jump straight to interrupt()
-    # to receive the resumed Command value without replacing the approved record.
-    if existing_approval is not None and existing_approval[0] in ("approved", "rejected", "consuming", "consumed"):
+    # to receive the resumed Command value without replacing the decided record.
+    if existing_approval is not None and existing_approval[0] in (
+        "approved",
+        "rejected",
+        "revoked",
+        "consuming",
+        "consumed",
+    ):
         decision = interrupt(
             {
                 "stage": "pr_approval",
@@ -341,7 +351,9 @@ def _route_approval(state: DevPilotState) -> str:
 
 
 def _route_after_confirm_pr(state: DevPilotState) -> str:
-    return "documentation_node" if state.get("doc_pr_consent") == "approved" else END
+    if state.get("doc_pr_consent") != "approved":
+        return END
+    return "documentation_node" if state.get("include_docs", True) else "human_approval"
 
 
 def _route_after_approval(state: DevPilotState) -> str:
@@ -383,7 +395,11 @@ def build_main_graph(checkpointer=None, store=None):
         ["fix_generator_node", "aggregate_report"],
     )
     builder.add_conditional_edges("aggregate_report", _route_approval, ["confirm_pr", "human_approval", END])
-    builder.add_conditional_edges("confirm_pr", _route_after_confirm_pr, ["documentation_node", END])
+    builder.add_conditional_edges(
+        "confirm_pr",
+        _route_after_confirm_pr,
+        ["documentation_node", "human_approval", END],
+    )
     builder.add_edge("documentation_node", "human_approval")
     builder.add_conditional_edges("human_approval", _route_after_approval, ["create_pr", END])
     builder.add_edge("create_pr", END)

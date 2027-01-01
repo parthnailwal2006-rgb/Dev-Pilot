@@ -1,7 +1,49 @@
+import re
 from typing import Any
 
 from app.core.authz import verify_repo_ownership
 from app.rag.retriever import hybrid_search
+
+_IGNORED_FOLDER_WORDS = frozenset(
+    {
+        "the", "this", "that", "my", "our", "all", "code", "codes", "file", "files",
+        "repo", "repository", "project", "source", "main", "root", "entire", "whole",
+        "app", "folder", "directory", "dir", "module", "package",
+        "inspect", "analyze", "analyse", "check", "review", "scan", "audit",
+        "fix", "debug", "test", "update", "refactor", "read", "find", "search",
+        "inside", "within", "under", "from", "into", "about", "for", "of", "in", "on", "to",
+    }
+)
+_FOLDER_BEFORE_RE = re.compile(
+    r"\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)\s+(?:folder|directory|dir|package)\b",
+    re.IGNORECASE,
+)
+_FOLDER_AFTER_RE = re.compile(
+    r"\b(?:folder|directory|dir)\s+([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_PATH_RE = re.compile(
+    r"\b([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?)\b"
+)
+
+
+def _extract_path_filter(text: str) -> str | None:
+    """Extract an optional repo folder/path scope mentioned in the user request."""
+    if not text:
+        return None
+    for match in _EXPLICIT_PATH_RE.finditer(text):
+        prefix = text[max(0, match.start() - 3) : match.start()]
+        if prefix == "://":
+            continue
+        candidate = match.group(1).strip("/")
+        if candidate and ".." not in candidate.split("/"):
+            return candidate
+    for pattern in (_FOLDER_BEFORE_RE, _FOLDER_AFTER_RE):
+        for match in pattern.finditer(text):
+            candidate = match.group(1).strip("/.")
+            if candidate and candidate.lower() not in _IGNORED_FOLDER_WORDS:
+                return candidate
+    return None
 
 
 def _deduplicate_contained_chunks(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -39,11 +81,18 @@ async def codebase_node(state: dict[str, Any]) -> dict[str, Any]:
         await verify_repo_ownership(user_id, repo_id)
 
     raw_query = state.get("search_query")
-    query = (raw_query.strip() if isinstance(raw_query, str) else "") or str(state.get("user_request") or "").strip()
+    user_request = str(state.get("user_request") or "").strip()
+    query = (raw_query.strip() if isinstance(raw_query, str) else "") or user_request
     if not query or not repo_id:
         return {"retrieved_chunk_ids": [], "retrieved_chunks": [], "retrieved_context_summary": ""}
 
-    chunks = await hybrid_search(repo_id=repo_id, query=query, top_k=8)
+    path_filter = _extract_path_filter(user_request) or _extract_path_filter(query)
+    if path_filter:
+        chunks = await hybrid_search(repo_id=repo_id, query=query, top_k=8, path_filter=path_filter)
+        if not chunks:
+            chunks = await hybrid_search(repo_id=repo_id, query=query, top_k=8)
+    else:
+        chunks = await hybrid_search(repo_id=repo_id, query=query, top_k=8)
     deduped = _deduplicate_contained_chunks(chunks)
     summary_parts = [
         f"FILE: {c['file_path']}:{c['start_line']}-{c['end_line']} ({c.get('symbol_name') or 'block'})\n{c['content']}"
