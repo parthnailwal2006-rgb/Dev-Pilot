@@ -202,4 +202,111 @@ describe("Critical Frontend Flows", () => {
       expect(screen.getAllByText(/Incremental AST indexing started/i).length).toBeGreaterThanOrEqual(1);
     });
   });
+
+  it("ReposPage polls status endpoint for indexing repos and updates when done", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls = [];
+      let statusChecks = 0;
+      httpClient.apiRequest.mockImplementation((path, options) => {
+        calls.push({ path, method: options?.method || "GET" });
+        if (path === "/api/auth/me") return Promise.resolve({ github_login: "parth" });
+        if (path === "/api/repos") {
+          return Promise.resolve({
+            repos: [
+              {
+                id: "repo-1",
+                full_name: "parth/devpilot",
+                primary_language: "Python",
+                index_status: "indexing",
+                last_indexed_sha: "1111111aaaa",
+                chunk_count: 10,
+                is_stale_indexing: false,
+              },
+            ],
+          });
+        }
+        if (path === "/api/repos/repo-1/status") {
+          statusChecks += 1;
+          return Promise.resolve({
+            repo_id: "repo-1",
+            index_status: "indexed",
+            last_indexed_sha: "2222222bbbb",
+            chunk_count: 25,
+            is_stale_indexing: false,
+          });
+        }
+        return Promise.resolve(null);
+      });
+
+      renderWithRouter(<ReposPage />, ["/repos"]);
+      await vi.waitFor(() => {
+        expect(screen.getByText("parth/devpilot")).toBeInTheDocument();
+      });
+
+      expect(screen.getByRole("button", { name: /Re-index/i })).toBeDisabled();
+
+      await vi.advanceTimersByTimeAsync(5000);
+
+      await vi.waitFor(() => {
+        expect(statusChecks).toBe(1);
+        expect(screen.getByText("indexed")).toBeInTheDocument();
+        expect(screen.getByText("2222222")).toBeInTheDocument();
+        expect(screen.getByText(/Indexing finished at commit 2222222/i)).toBeInTheDocument();
+        expect(screen.getByText("25 chunks")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /Re-index/i })).not.toBeDisabled();
+      });
+
+      // Stops polling once repo leaves indexing state.
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(statusChecks).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ReposPage unlocks Retry Re-index when indexing is stale (>15 min)", async () => {
+    const calls = [];
+    httpClient.apiRequest.mockImplementation((path, options) => {
+      calls.push({ path, method: options?.method || "GET" });
+      if (path === "/api/auth/me") return Promise.resolve({ github_login: "parth" });
+      if (path === "/api/repos") {
+        return Promise.resolve({
+          repos: [
+            {
+              id: "repo-stale",
+              full_name: "parth/stuck-repo",
+              primary_language: "Python",
+              index_status: "indexing",
+              last_indexed_sha: "aaaaaaa1111",
+              is_stale_indexing: true,
+            },
+          ],
+        });
+      }
+      if (path === "/api/repos/repo-stale/index" && options?.method === "POST") {
+        return Promise.resolve({
+          repo_id: "repo-stale",
+          status: "indexing",
+          is_stale_indexing: false,
+          updated_at: "2027-01-01T11:00:00+00:00",
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    renderWithRouter(<ReposPage />, ["/repos"]);
+
+    expect(await screen.findByText("indexing (stale)")).toBeInTheDocument();
+    expect(screen.getByText(/over 15 minutes/i)).toBeInTheDocument();
+
+    const retryBtn = screen.getByRole("button", { name: /Retry Re-index/i });
+    expect(retryBtn).not.toBeDisabled();
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === "POST" && c.path === "/api/repos/repo-stale/index")).toBe(true);
+      expect(screen.getByRole("button", { name: /Re-index/i })).toBeDisabled();
+    });
+  });
 });
