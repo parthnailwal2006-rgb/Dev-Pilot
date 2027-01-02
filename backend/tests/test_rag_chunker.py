@@ -74,3 +74,66 @@ def test_chunk_source_splits_oversized_ast_symbol_and_captures_nested_functions(
     assert all(len(c.content) <= MAX_CHUNK_CHARS for c in chunks)
     assert any(c.symbol_name == "outer" and "value_499" in c.content for c in chunks)
     assert any(c.symbol_name == "inner_helper" for c in chunks)
+
+
+def test_chunk_source_preserves_line_ranges_for_char_split_windows():
+    from app.rag.chunker import MAX_CHUNK_CHARS
+
+    # 60 lines inside a function starting at line 10; each line is ~150 chars (~9,000 chars total),
+    # forcing _emit_chunk to character-split a single 80-line window.
+    prefix_lines = [f"# header {i}" for i in range(1, 10)]
+    body_lines = [f"    line_{i:02d} = '{'x' * 135}'" for i in range(1, 61)]
+    source = "\n".join(prefix_lines + ["def huge_window():"] + body_lines)
+
+    chunks = chunk_source("huge_window.py", source)
+    fn_chunks = [c for c in chunks if c.symbol_name == "huge_window"]
+
+    assert len(fn_chunks) >= 2
+    assert all(len(c.content) <= MAX_CHUNK_CHARS for c in fn_chunks)
+    assert fn_chunks[0].start_line == 10
+    assert fn_chunks[-1].end_line == 70
+    # Each split piece gets its own narrower range instead of repeating (10, 70).
+    assert fn_chunks[0].end_line < fn_chunks[-1].end_line
+    assert fn_chunks[1].start_line > fn_chunks[0].start_line
+    # Overlapping characters allow adjacent pieces to share at most a boundary line,
+    # and the second piece's start line must match where its first non-newline text lives.
+    src_lines = source.splitlines()
+    for c in fn_chunks:
+        first_text_line = next(ln for ln in c.content.splitlines() if ln)
+        last_text_line = next(ln for ln in reversed(c.content.splitlines()) if ln)
+        assert first_text_line in src_lines[c.start_line - 1]
+        assert last_text_line in src_lines[c.end_line - 1]
+
+
+def test_chunk_source_extracts_jsx_and_tsx_arrow_attribute_names():
+    src = (
+        "const handleSubmit = (e) => e;\n"
+        "const obj = { onHover: () => 1 };\n"
+        "export function App() {\n"
+        "  return (\n"
+        "    <button\n"
+        "      onClick={() => handleSubmit(event)}\n"
+        "      onKeyDown={(e) => items.map((x) => x + 1)}\n"
+        "      onFocus={useCallback(() => doFocus(), [])}\n"
+        "      onBlur={cond ? () => a() : () => b()}\n"
+        "      ns:attr={() => 1}\n"
+        "    />\n"
+        "  );\n"
+        "}\n"
+    )
+    for filename in ("App.jsx", "App.tsx"):
+        chunks = chunk_source(filename, src)
+        arrows = [(c.symbol_name, c.content) for c in chunks if c.symbol_type == "arrow_function"]
+        arrow_names = [name for name, _ in arrows]
+        # Preserves variable-assigned and object-property arrow names.
+        assert "handleSubmit" in arrow_names
+        assert "onHover" in arrow_names
+        # Extracts JSX attribute names (direct, wrapped, ternary, namespaced).
+        assert "onClick" in arrow_names
+        assert "onKeyDown" in arrow_names
+        assert "onFocus" in arrow_names
+        assert arrow_names.count("onBlur") == 2
+        assert "ns:attr" in arrow_names
+        # Nested callback inside onKeyDown must not inherit "onKeyDown".
+        inner_map = [name for name, content in arrows if content.strip() == "(x) => x + 1"]
+        assert inner_map == [""]

@@ -62,16 +62,49 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+_ARROW_SCOPE_STOPS = {
+    "function_declaration",
+    "function_expression",
+    "function_definition",
+    "method_definition",
+    "arrow_function",
+    "class_declaration",
+    "class_definition",
+    "variable_declarator",
+    "pair",
+    "object",
+}
+_JSX_ATTR_NAME_TYPES = {"property_identifier", "jsx_namespace_name", "identifier"}
+
+
 def _extract_symbol_name(node, data: bytes) -> str:
     name_node = node.child_by_field_name("name")
-    if name_node is None and node.type == "arrow_function" and node.parent is not None:
+    if name_node is not None:
+        return data[name_node.start_byte:name_node.end_byte].decode("utf-8", errors="ignore")
+
+    if node.type == "arrow_function" and node.parent is not None:
         for field in ("name", "key", "property"):
             name_node = node.parent.child_by_field_name(field)
             if name_node is not None:
+                return data[name_node.start_byte:name_node.end_byte].decode("utf-8", errors="ignore")
+
+        parent = node.parent
+        while parent is not None:
+            if parent.type == "jsx_attribute":
+                attr_name = parent.child_by_field_name("name")
+                if attr_name is None:
+                    attr_name = next(
+                        (child for child in parent.named_children if child.type in _JSX_ATTR_NAME_TYPES),
+                        None,
+                    )
+                if attr_name is not None:
+                    return data[attr_name.start_byte:attr_name.end_byte].decode("utf-8", errors="ignore")
                 break
-    if name_node is None:
-        return ""
-    return data[name_node.start_byte:name_node.end_byte].decode("utf-8", errors="ignore")
+            if parent.type in _ARROW_SCOPE_STOPS:
+                break
+            parent = parent.parent
+
+    return ""
 
 
 def chunk_source(file_path: str, source: str) -> list[CodeChunk]:
@@ -204,22 +237,32 @@ def _line_fallback(
         # Cap oversized/minified blocks strictly to MAX_CHUNK_CHARS with small overlap.
         char_overlap = min(200, MAX_CHUNK_CHARS // 4)
         char_step = max(1, MAX_CHUNK_CHARS - char_overlap)
+        cur_offset = 0
+        cur_line = start_ln
         for offset in range(0, len(text), char_step):
-            piece = text[offset : offset + MAX_CHUNK_CHARS]
+            end_offset = min(offset + MAX_CHUNK_CHARS, len(text))
+            piece = text[offset:end_offset]
+            cur_line += text.count("\n", cur_offset, offset)
+            cur_offset = offset
             if piece.strip():
+                # Exclude leading/trailing bare newlines so boundary '\n' does not shift line bounds.
+                lead_nl = len(piece) - len(piece.lstrip("\n"))
+                trail_nl = len(piece) - len(piece.rstrip("\n"))
+                piece_start = cur_line + lead_nl
+                piece_end = cur_line + piece.count("\n") - trail_nl
                 out.append(
                     CodeChunk(
                         file_path=file_path,
                         language=language,
                         symbol_name=symbol_name,
                         symbol_type=symbol_type,
-                        start_line=start_ln,
-                        end_line=end_ln,
+                        start_line=piece_start,
+                        end_line=piece_end,
                         content=piece,
                         content_hash=_hash(piece),
                     )
                 )
-            if offset + MAX_CHUNK_CHARS >= len(text):
+            if end_offset >= len(text):
                 break
 
     for start in range(0, len(lines), step):
